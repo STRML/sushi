@@ -28,6 +28,7 @@ pub const tests = .{
     @import("arch.zig"),
     @import("dsv41_sched.zig"),
     @import("dsv41_scope.zig"),
+    @import("dsv41_dfly2.zig"),
 };
 
 /// The MLX-free test files `src/tests_host.zig` runs for this arch.

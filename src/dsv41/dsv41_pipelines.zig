@@ -27,6 +27,7 @@ const recipe_env = [_][*:0]const u8{
     "SUSHI_DSV41_ENGRAM_REUSE",
     "SUSHI_DSV41_STQ_ROUTER_SCALE",
     "SUSHI_DSV41_CAPTURE_LEAN",
+    "SUSHI_DFLY2_DENSE_BITS",
 };
 
 /// Which pack and which warm; the build part is `cooler_pipelines.buildKey`.
@@ -39,6 +40,7 @@ pub fn scopeKey(a: std.mem.Allocator, io: std.Io, config: *const ModelConfig, en
     d.addInt("yarn", @bitCast(c.yarn_factor));
     d.addInt("candidate blocks", c.cand_blocks);
     d.addInt("dspark", @intFromBool(config.drafterOn()));
+    d.addInt("dfly2", @intFromBool(c.dfly_dir != null));
     d.addInt("tile order", @intFromEnum(config.expert_tile_order));
     d.addInt("expert cache", config.expert_cache_bytes);
     d.addInt("ssd budget", config.expert_ssd_budget_bytes);

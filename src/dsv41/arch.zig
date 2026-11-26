@@ -103,6 +103,7 @@ pub fn kvBytesPerToken(config: *const Config) ?u64 {
 }
 
 pub fn cacheLayoutNamespace(config: *const Config) ?[]const u8 {
+    if (config.dsv41) |c| if (c.dfly_dir != null) return "dsv41-state-v6-dfly2";
     return dsv41_prefix.namespaceTag(drafterOn(config));
 }
 
@@ -114,10 +115,10 @@ pub const cooler: @import("../arch/config.zig").Cooler = .{ .opt_out = .{
 /// What the shared Sushi Cooler contract suite asks of this arch (`src/cooler_contract_test.zig`).
 pub const cooler_contract = @import("dsv41_contract.zig");
 
-/// Does this load keep the DSpark stages resident? They are its MTP head: `--mtp` under streaming.
+/// Does this load keep a DeepSeek drafter resident (built-in DSpark or external DFly2 via `--drafter`)?
 pub fn drafterOn(config: *const Config) bool {
     const c = config.dsv41 orelse return false;
-    return config.stream_mtp_head and c.dspark.block > 0;
+    return c.dfly_dir != null or (config.stream_mtp_head and c.dspark.block > 0);
 }
 
 pub const load = @import("dsv41_load.zig");
@@ -144,9 +145,10 @@ pub const parseConfig = config_file.parseFamily;
 pub fn streamedResidentSplit(io: std.Io, allocator: std.mem.Allocator, model_dir: []const u8, config: *const Config) !?@import("../model.zig").ResidentSplit {
     const source = @import("dsv41_source.zig");
     const engine = cooler_side.onEngine(config);
+    const c = config.dsv41.?;
     return .{
         .trunk = try source.residentBytes(io, allocator, model_dir, engine),
-        .mtp = if (config.dsv41.?.dspark.block > 0) try source.dsparkBytes(io, allocator, model_dir, engine) else 0,
+        .mtp = if (c.dfly_dir == null and c.dspark.block > 0) try source.dsparkBytes(io, allocator, model_dir, engine) else 0,
         .vision = if (config.has_vision) try source.visionBytes(io, allocator, model_dir, @import("../vision_common.zig").vision_bf16, engine) else 0,
     };
 }

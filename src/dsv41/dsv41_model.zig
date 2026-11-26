@@ -18,6 +18,7 @@ const qat_mod = @import("dsv41_qat.zig");
 const kernels = @import("dsv41_kernels.zig");
 const engram = @import("dsv41_engram.zig");
 const source = @import("dsv41_source.zig");
+pub const dfly2 = @import("dsv41_dfly2.zig");
 const owned_mod = @import("../owned_weights.zig");
 const model_mod = @import("../model.zig");
 const exl3 = @import("sushi_exl3");
@@ -481,6 +482,10 @@ pub const Rows = struct {
     }
 
     /// Rows `idx` (flat ids below `used`) as values.
+    pub fn gatherPub(self: *const Rows, sc: *Scope, idx: A) !A {
+        return self.gather(sc, idx);
+    }
+
     fn gather(self: *const Rows, sc: *Scope, idx: A) !A {
         const pk = self.pack orelse return sc.take(self.buf.array, idx, 0);
         return qat_mod.unpackFp4(sc, .{ .codes = try sc.take(self.buf.array, idx, 0), .scales = try sc.take(self.sbuf.array, idx, 0) }, pk.mode, pk.group, self.dtype);
@@ -537,6 +542,15 @@ const Ring = struct {
         self.buf = kept;
     }
 
+    pub fn writePub(self: *Ring, x: A, p0: usize, s: S) !void {
+        return self.write(x, p0, s);
+    }
+
+    /// Rows for positions [lo, hi) in order; `hi - lo <= cap`.
+    pub fn readPub(self: *const Ring, sc: *Scope, lo: usize, hi: usize) !A {
+        return self.read(sc, lo, hi);
+    }
+
     /// Rows for positions [lo, hi) in order; `hi - lo <= cap`.
     fn read(self: *const Ring, sc: *Scope, lo: usize, hi: usize) !A {
         std.debug.assert(hi - lo <= self.cap);
@@ -574,6 +588,9 @@ const Verify = struct {
     pend_kv: []A,
     pend_gate: []A,
     mh: A = none,
+    /// DFly2: all verify rows' post-norm hidden `[L, D]` and per-layer index picks `[L, K]` before rollback.
+    dfly_hidden: A = none,
+    dfly_topk: [cfg_mod.max_layers]A = @splat(none),
 };
 
 pub const State = struct {
@@ -592,6 +609,9 @@ pub const State = struct {
     ds: []Ring = &.{},
     /// The stage rings hold a commit no pass has submitted yet (`commitMain` lazy); `flushMain` submits it.
     main_lazy: bool = false,
+    /// DFly2: target's post-norm final hidden at `n - 1` (`[1, D]`) and per-layer last-token index picks (`[1, K]` int32).
+    dfly_last_hidden: A = none,
+    dfly_topk: [cfg_mod.max_layers]A = @splat(none),
     verify: ?Verify = null,
     /// `bindRequest` made this state for a request that has not run yet: its first forward keeps it, where it would
     /// reset a state left by another (`takeBoundState`).
@@ -603,6 +623,11 @@ pub const State = struct {
         for (self.ds) |*r| r.deinit();
         self.gpa.free(self.ds);
         self.hist.deinit(self.gpa);
+        if (self.dfly_last_hidden.ctx != null) _ = mlx.mlx_array_free(self.dfly_last_hidden);
+        for (&self.dfly_topk) |*pk| {
+            if (pk.ctx != null) _ = mlx.mlx_array_free(pk.*);
+            pk.* = none;
+        }
         self.dropVerify();
     }
 
@@ -615,6 +640,10 @@ pub const State = struct {
             _ = mlx.mlx_array_free(x);
         };
         if (v.mh.ctx != null) _ = mlx.mlx_array_free(v.mh);
+        if (v.dfly_hidden.ctx != null) _ = mlx.mlx_array_free(v.dfly_hidden);
+        for (v.dfly_topk) |pk| if (pk.ctx != null) {
+            _ = mlx.mlx_array_free(pk);
+        };
         self.gpa.free(v.comp_used);
         self.gpa.free(v.idx_used);
         self.gpa.free(v.pend_kv);
@@ -638,6 +667,8 @@ pub fn stateBytes(st: *const State) u64 {
         if (l.idx_k) |r| bytes += arrayBytes(r.buf.array) + arrayBytes(r.sbuf.array);
     }
     for (st.ds) |r| bytes += arrayBytes(r.buf.array);
+    bytes += arrayBytes(st.dfly_last_hidden);
+    for (st.dfly_topk) |pk| bytes += arrayBytes(pk);
     return bytes;
 }
 
@@ -651,6 +682,8 @@ pub const Opts = struct {
     experts: bool = true,
     /// Load the DSpark drafter's stages (`mtp.*`); their experts are resident.
     dspark: bool = false,
+    /// Load an external DFly2 drafter checkpoint (`--drafter <path>`); replaces built-in DSpark.
+    dfly_dir: ?[]const u8 = null,
     /// `--drop-expert`: the backbone routers never pick these. Read while the layers load.
     drop: ?*const expert_usage.Drop = null,
     /// The side the load decided (`cooler_side`): the engine of our own for its whole life.
@@ -807,6 +840,7 @@ pub const Model = struct {
     rope_plain: Rope,
     rope_yarn: Rope,
     dspark: ?DsparkW = null,
+    dfly: ?*dfly2.Dfly2Model = null,
     /// Set while the backbone layers load (`Opts.drop`).
     drop: ?*const expert_usage.Drop = null,
     /// Arrays made at load (casts, views, stacks); freed in `deinit`.
@@ -985,8 +1019,13 @@ pub const Model = struct {
         return .{ .a = self.gpa, .s = self.s, .rows = self.rows };
     }
 
+    pub fn hasDrafter(self: *const Model) bool {
+        return self.dspark != null or self.dfly != null;
+    }
+
     pub fn deinit(self: *Model) void {
         pipeDrain(self) catch {};
+        if (self.dfly) |df| df.deinit();
         if (self.profile) |pf| self.gpa.destroy(pf);
         if (self.dec_state) |*st| st.deinit();
         if (self.bound) |r| {
@@ -1517,12 +1556,38 @@ pub fn init(gpa: std.mem.Allocator, cfg: Config, weights: *model_mod.Weights, di
             bs.down = try loadBank(m, weights, "layers", li, "w2", c.experts, c.dim, c.moe_inter);
         }
     }
-    if (opts.dspark) try initDspark(m, weights);
+    if (opts.dfly_dir) |dfly_path| {
+        m.dfly = try dfly2.loadFromDir(gpa, dfly_path, s, opts.act, dfly2.denseBitsFromEnv());
+    } else if (opts.dspark) try initDspark(m, weights);
     if (c.engram.n > 0) try initEngram(m, weights, dir_path);
     if (mlx.streamIsGpu(s)) try kernels.probeHc(gpa, s, c.hc_mult, c.dim, c.hc_iters);
     if (mlx.streamIsGpu(s)) try kernels.probeTopk(gpa, s);
     setWideArms(m);
     m.ced_split = c.cedSplit();
+    return m;
+}
+
+/// Minimal `Model` for `dsv41_dfly2` unit tests (takes ownership of `embed_w` and `head_w`).
+pub fn initMinimalForDflyTest(gpa: std.mem.Allocator, cfg: Config, embed_w: A, head_w: A, s: S, on_engine: bool) !*Model {
+    const m = try gpa.create(Model);
+    m.* = .{
+        .gpa = gpa,
+        .s = s,
+        .cfg = cfg,
+        .on_engine = on_engine,
+        .act = .float32,
+        .qat_on = false,
+        .pack_kv = false,
+        .embed = .{ .w = embed_w },
+        .head = .{ .w = head_w },
+        .norm = none,
+        .layers = &.{},
+        .rope_plain = .{ .freqs = none },
+        .rope_yarn = .{ .freqs = none },
+    };
+    errdefer m.deinit();
+    _ = try m.own(embed_w);
+    _ = try m.own(head_w);
     return m;
 }
 
@@ -1606,9 +1671,9 @@ pub fn newState(m: *const Model) !State {
         for (layers[0..made]) |*l| l.deinit();
         m.gpa.free(layers);
     }
-    // With DSpark on, the rings hold the rows of a verify chunk beyond the window, so a rejected row never
+    // With DSpark or DFly2 on, the rings hold the rows of a verify chunk beyond the window, so a rejected row never
     // overwrites a row a later query still reads.
-    const slack: usize = if (m.dspark != null) cfg_mod.ring_slack else 0;
+    const slack: usize = if (m.hasDrafter()) cfg_mod.ring_slack else 0;
     // The rings are made where the forwards write them: a ring of MLX's would be copied or written in place by the
     // engine's first step, by whether MLX had finished making it.
     const s = stateStream(m);
@@ -3625,7 +3690,7 @@ pub fn warmKernelsFor(m: *Model, scope: WarmScope) !void {
         for (1..ids.len + 1) |w| try warmRun(try extend(m, ids[0..w], .last));
         // A round of one row is the plain step between drafted rounds: it takes the rows' arm of the trunk linears, which
         // a one-row forward outside a round does not. A copy round is wider than the block, up to the ring's slack.
-        if (m.dspark != null) for (1..cfg_mod.ring_slack + 1) |w| try warmRound(m, ids[0], w);
+        if (m.hasDrafter()) for (1..cfg_mod.ring_slack + 1) |w| try warmRound(m, ids[0], w);
     } else if (scope == .all) try warmOwn(m, ids[0], .both);
     // The prefill path: a chunk past the window runs CED and its 256 rows fill 8 GEMM windows (an input of 8 binds as a
     // device array), a narrower chunk runs every layer over 2 windows; at the context they leave a decode step's rows
@@ -3880,7 +3945,7 @@ fn warmOwn(m: *Model, t1: u32, schedules: enum { both, queued }) !void {
         }
         // Without a drafter no verify warms the narrow widths a prompt's tail or a cached turn's last forward takes;
         // a short prompt's first forward also meets a state of no compressed row or one, which takes other kernels.
-        if (m.dspark == null) {
+        if (!m.hasDrafter()) {
             const tail: [exl3.kernels.DECODE_ROWS_MAX]u32 = @splat(t1);
             for (2..tail.len + 1) |w| {
                 try warmBudget(m, w);
@@ -3897,10 +3962,10 @@ fn warmOwn(m: *Model, t1: u32, schedules: enum { both, queued }) !void {
             };
             resetState(m);
         }
-        if (m.dspark != null) for (1..cfg_mod.ring_slack + 1) |w| try warmRound(m, t1, w);
+        if (m.hasDrafter()) for (1..cfg_mod.ring_slack + 1) |w| try warmRound(m, t1, w);
         // A round whose rows fall on two sides of an attention split step launches them apart, on pipelines that carry
         // its row count: no context of the warm reaches a step, so the rounds are told to.
-        if (m.dspark != null) {
+        if (m.hasDrafter()) {
             m.attn_apart = true;
             defer m.attn_apart = false;
             for (2..cfg_mod.ring_slack + 1) |w| try warmRound(m, t1, w);
@@ -3981,7 +4046,7 @@ pub fn rowRatios(c: *const cfg_mod.Config, li: usize) [2]u32 {
 
 /// `slotCount` for a config.
 pub fn slotCountFor(c: *const cfg_mod.Config, dspark: bool) usize {
-    return 2 * c.layers + (if (dspark) c.n_mtp else 0);
+    return 2 * c.layers + (if (dspark and c.dfly_dir == null) c.n_mtp else 0);
 }
 
 /// The first `n` rows of `x` as a view.
@@ -4792,6 +4857,23 @@ fn buildLayer(m: *Model, p: *Pass, li: usize) !void {
     p.sh.img = p.img;
     if (width_probe) |t| try t.put("x_in_{d}", .{li}, p.x);
     const out = try block(&sc, m, p.st, li, p.x, p.cpre, p.p0, &p.sh, p.span, null, &.{});
+    if (m.dfly) |df| if (df.cfg.isTargetIndexLayer(li) and p.sh.topk.len > 0) {
+        const last_pk = p.sh.topk[p.sh.topk.len - 1];
+        if (last_pk.ctx != null) {
+            const pk_i32 = try sc.astype(last_pk, .int32);
+            if (p.st.verify) |*v| {
+                if (v.dfly_topk[li].ctx != null) _ = mlx.mlx_array_free(v.dfly_topk[li]);
+                v.dfly_topk[li] = sc.out(pk_i32);
+                try ev.append(gpa, v.dfly_topk[li]);
+            } else {
+                const nrows = dim(pk_i32, 0);
+                const row_last = try sc.contiguous(try sc.slice(pk_i32, 0, nrows - 1, nrows));
+                if (p.st.dfly_topk[li].ctx != null) _ = mlx.mlx_array_free(p.st.dfly_topk[li]);
+                p.st.dfly_topk[li] = sc.out(row_last);
+                try ev.append(gpa, p.st.dfly_topk[li]);
+            }
+        }
+    };
     _ = mlx.mlx_array_free(p.x);
     _ = mlx.mlx_array_free(p.cpre);
     p.x = out.x;
@@ -4848,6 +4930,21 @@ fn advancePass(m: *Model, p: *Pass) !void {
             // Read only by `finishVerify`'s lazy commit, from targets the layers already evaluated.
             v.mh = msc.out(main_rows);
         } else try commitMain(&msc, m, p.st, main_rows, p.p0, if (L > exl3.kernels.DECODE_ROWS_MAX) .wait else .lazy);
+    }
+    if (m.dfly != null) {
+        var dsc = m.scope();
+        defer dsc.deinit();
+        if (p.st.verify) |*v| {
+            const hn = try dsc.rms(try hcCollapse(&dsc, p.x, p.cpre), m.norm, c.eps);
+            if (v.dfly_hidden.ctx != null) _ = mlx.mlx_array_free(v.dfly_hidden);
+            v.dfly_hidden = dsc.out(hn);
+        } else {
+            const xs = try dsc.slice(p.x, 0, L - 1, L);
+            const ps = try dsc.slice(p.cpre, 0, L - 1, L);
+            const hn = try dsc.rms(try hcCollapse(&dsc, xs, ps), m.norm, c.eps);
+            if (p.st.dfly_last_hidden.ctx != null) _ = mlx.mlx_array_free(p.st.dfly_last_hidden);
+            p.st.dfly_last_hidden = dsc.out(hn);
+        }
     }
 }
 
@@ -4973,8 +5070,8 @@ pub fn extendRows(m: *Model, segs: []const Seg) !A {
     var rows: JoinedRows = .{};
     defer rows.deinit();
     for (0..m.cfg.layers) |li| try buildLayerRows(m, passes, &joined, li, &rows);
-    // One vocabulary projection and one wait for every joined row; a tap, trace or profile keeps each pass's own head.
-    if (m.head.stq != null and m.tap == null and m.trace == null and m.profile == null and width_probe == null) {
+    // One vocabulary projection and one wait for every joined row; a tap, trace, profile or DFly2 keeps each pass's own head.
+    if (m.head.stq != null and m.tap == null and m.trace == null and m.profile == null and width_probe == null and m.dfly == null) {
         var sc = m.scope();
         defer sc.deinit();
         for (passes) |*p| try advancePass(m, p);
@@ -5109,6 +5206,15 @@ fn buildLayerRows(m: *Model, ps: []Pass, joined: *Shared, li: usize, rows: *Join
     try ev.append(gpa, rows.x);
     try ev.append(gpa, rows.pre);
     for (ps) |*p| {
+        if (m.dfly) |df| if (df.cfg.isTargetIndexLayer(li) and p.sh.topk.len > 0) {
+            const pk = p.sh.topk[p.sh.topk.len - 1];
+            if (pk.ctx != null) {
+                const pk_i32 = try sc.contiguous(try sc.astype(pk, .int32));
+                if (p.st.dfly_topk[li].ctx != null) _ = mlx.mlx_array_free(p.st.dfly_topk[li]);
+                p.st.dfly_topk[li] = sc.out(pk_i32);
+                try ev.append(gpa, p.st.dfly_topk[li]);
+            }
+        };
         try appendStateArrays(gpa, &ev, &p.st.layers[li]);
         try appendVerifyArrays(gpa, &ev, p.st, li);
     }
@@ -5417,6 +5523,12 @@ pub fn draftHeads(m: *Model, t1: u32, heads_wanted: Heads) !Draft {
 }
 
 pub fn draftMeasured(m: *Model, t1: u32, heads_wanted: Heads, limit: ?u32, meter: ?*@import("../round_meter.zig").RoundMeter) !Draft {
+    if (m.dfly) |df| {
+        const width = @min(df.draftCount(), limit orelse df.draftCount());
+        transient_peak.begin();
+        defer transient_peak.end(.draft, width, null);
+        return dfly2.draftMeasured(m, df, t1, heads_wanted, limit, meter);
+    }
     const width = @min(m.cfg.dspark.block, limit orelse m.cfg.dspark.block);
     transient_peak.begin();
     defer transient_peak.end(.draft, width, null);
@@ -5623,6 +5735,20 @@ pub fn finishVerify(m: *Model, accepted: usize) !void {
         if (st.hist.items.len > end) st.hist.shrinkRetainingCapacity(end);
     }
     if (v.mh.ctx != null) try commitMain(&sc, m, st, try sc.slice(v.mh, 0, 0, keep), v.n0, .lazy);
+    if (m.dfly != null) {
+        if (v.dfly_hidden.ctx != null) {
+            const h_keep = try sc.contiguous(try sc.slice(v.dfly_hidden, 0, keep - 1, keep));
+            if (st.dfly_last_hidden.ctx != null) _ = mlx.mlx_array_free(st.dfly_last_hidden);
+            st.dfly_last_hidden = sc.out(h_keep);
+        }
+        for (v.dfly_topk, 0..) |pk, li| {
+            if (pk.ctx != null) {
+                const pk_keep = try sc.contiguous(try sc.slice(pk, 0, keep - 1, keep));
+                if (st.dfly_topk[li].ctx != null) _ = mlx.mlx_array_free(st.dfly_topk[li]);
+                st.dfly_topk[li] = sc.out(pk_keep);
+            }
+        }
+    }
 }
 
 /// DSpark stage `si`'s routed experts as trellis banks, `mtp.<si>.mlp.switch_mlp.<P>[.g<N>].{trellis,suh,svh}`, held as one

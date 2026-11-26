@@ -16,5 +16,5 @@ pub const drafter_rounds = rounds;
 pub const Head = *Trunk;
 
 pub fn headOf(xfm: *Trunk, _: bool, _: ?*anyopaque) ?Head {
-    return if (xfm.arch_state.dsv41.model != null and xfm.arch_state.dsv41.model.?.dspark != null) xfm else null;
+    return if (xfm.arch_state.dsv41.model != null and xfm.arch_state.dsv41.model.?.hasDrafter()) xfm else null;
 }

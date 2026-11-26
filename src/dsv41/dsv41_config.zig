@@ -132,6 +132,10 @@ pub const Config = struct {
     /// The DSpark stages (`n_mtp` of them; absent when `dspark.block` is 0).
     n_mtp: u32 = 0,
     dspark: Dspark = .{},
+    /// External DFly2 drafter checkpoint directory (`--drafter <path>`), non-owned; when set, replaces built-in `mtp.*` DSpark.
+    dfly_dir: ?[]const u8 = null,
+    /// Resident weight bytes of the external DFly2 checkpoint (stamped at load for `--ssd-budget-gb` billing).
+    dfly_bytes: u64 = 0,
     /// Null when the checkpoint ships no tower or names no image token.
     vision: ?Vision = null,
     image_token_id: u32 = 0,
@@ -226,7 +230,8 @@ pub const Config = struct {
         }
         const base = @as(u64, self.layers) * self.window * self.head_dim * act_bytes + pending;
         if (!dspark) return base;
-        return base + (@as(u64, self.n_mtp) * self.window + @as(u64, self.layers) * ring_slack) * self.head_dim * act_bytes;
+        const stage_rings: u64 = if (self.dfly_dir != null) 0 else @as(u64, self.n_mtp) * self.window;
+        return base + (stage_rings + @as(u64, self.layers) * ring_slack) * self.head_dim * act_bytes;
     }
 
     /// The most one forward of `rows` ending at position `seq` may allocate beyond what is live when it starts: its

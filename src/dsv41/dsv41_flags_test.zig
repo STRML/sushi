@@ -38,8 +38,10 @@ test "the Sushi Cooler choice reaches the DeepSeek config: the flag, else the se
     try std.testing.expectEqual(.none, cfg.cooler_ask);
 }
 
-test "dsv41 flags: a Cooler load refuses DFlash2 by the rule every Cooler load takes, naming its own opt-out; its own reasons come first" {
+test "dsv41 flags: a Cooler load refuses DFlash2 by the rule every Cooler load takes, naming its own opt-out; its own reasons come first; native DFly2 is allowed" {
     var c: model.ModelConfig = .{ .model_type = "deepseek_v41", .cooler_for_test = true };
     try std.testing.expectEqualStrings("--drafter is not served on Sushi Cooler: DFlash2 runs on MLX only; drop the flag, or pass --ds41-mlx-engine", flags.archFlagRefusal(&c, .{ .drafter = true }).?);
     try std.testing.expect(std.mem.startsWith(u8, flags.archFlagRefusal(&c, .{ .kv_quant = true, .drafter = true }).?, "--kv-quant has no effect on deepseek_v41"));
+    c.dsv41 = .{ .dfly_dir = "/tmp/dfly2" };
+    try std.testing.expect(flags.archFlagRefusal(&c, .{ .drafter = true }) == null);
 }

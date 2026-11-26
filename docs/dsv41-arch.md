@@ -14,7 +14,7 @@ Index: [CLAUDE.md](../CLAUDE.md#docs-index). Related: [engine-expert-streaming](
   `maxJoinedRows` requests as rows of one decode forward ([below](#prefix-cache)).
 - Off, by name: `--kv-quant` (the state is the activation dtype;
   `kvCacheFor` answers dense; a launch `--kv-quant`, `--qwen-gdn 16` or `--mtp-head-kv-quant` refuses the load, a settings `kv_quant` is ignored with one line). The prefix cache reuses a prompt's prefix ([below](#prefix-cache)). Speculative decoding is DSpark
-  ([below](#dspark)), the checkpoint's own drafter, on by default like every served MTP head; `--no-mtp` turns it off.
+  ([below](#dspark)), the checkpoint's own drafter, on by default like every served MTP head; `--no-mtp` turns it off. Passing `--drafter <path>` to an external DFly2 checkpoint (`DFlyDeepseekV41DraftModel`, e.g. `AngelSlim/DS-V4.1-Flash-DFly2-B6`) replaces DSpark (`mtp.*` stages are skipped and unbilled), runs DFly2's 3 MoE/MLA/mHC layers + `hidden_correction` + `DSV41AttentiveCorrection` natively on Sushi Cooler or MLX (`dsv41_dfly2.zig`), bills DFly2's resident weights against `--ssd-budget-gb`, and shares the adaptive drafter-round verify policy (`SUSHI_DFLY2_DENSE_BITS=0|4|8` optionally affine-quantizes dense BF16 projections).
 - Every pack's forwards, STQ or the release's own FP8 trunk and MXFP4 experts, run on the engine of our own (shipped
   as Sushi Cooler) on any GPU, the SIMD arms where there are no matrix units, and on MLX only when the user opts out
   with `--ds41-mlx-engine` or the model's `ds41_cooler: false` (flag, then file, then on); the load line says which and

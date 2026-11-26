@@ -66,7 +66,13 @@ pub fn initDsv41(allocator: std.mem.Allocator, config: ModelConfig, weights: *We
     // The pools a route makes follow the plan this load runs under, whatever the config said before it.
     var own_cfg = config.dsv41.?;
     own_cfg.spill_pools = !engine.plan.resident;
-    var mdl_mine: ?*dsv41_model.Model = try dsv41_model.init(allocator, own_cfg, weights, config.expert_source_dir orelse return error.MissingExpertSourceDir, model_stream, .{ .experts = false, .dspark = config.drafterOn(), .drop = engine.geometry.drop, .on_engine = own_decode });
+    var mdl_mine: ?*dsv41_model.Model = try dsv41_model.init(allocator, own_cfg, weights, config.expert_source_dir orelse return error.MissingExpertSourceDir, model_stream, .{
+        .experts = false,
+        .dspark = config.stream_mtp_head and own_cfg.dfly_dir == null,
+        .dfly_dir = own_cfg.dfly_dir,
+        .drop = engine.geometry.drop,
+        .on_engine = own_decode,
+    });
     errdefer if (mdl_mine) |m| m.deinit();
     const mdl = mdl_mine.?;
     dsv41_model.logMemory(mdl);
@@ -127,7 +133,7 @@ pub fn initDsv41(allocator: std.mem.Allocator, config: ModelConfig, weights: *We
     const made_before = mlx.engine.pipelinesMade();
     const scope = warmScopeOf(plan.settle());
     if (warmAll(&shell, mdl, shell.arch_state.dsv41.stq_experts, scope)) {
-        log.info("[dsv41] kernels warmed for 1..{d} rows{s}{s} in {d} ms\n", .{ expert_exl3_kernels.DECODE_ROWS_MAX, if (mdl.dspark != null) " and the DSpark rounds" else "", if (scope == .mlx) " (the engine's from the manifest)" else "", clock.lap() / std.time.ns_per_ms });
+        log.info("[dsv41] kernels warmed for 1..{d} rows{s}{s} in {d} ms\n", .{ expert_exl3_kernels.DECODE_ROWS_MAX, if (mdl.dfly != null) " and the DFly2 rounds" else if (mdl.dspark != null) " and the DSpark rounds" else "", if (scope == .mlx) " (the engine's from the manifest)" else "", clock.lap() / std.time.ns_per_ms });
         if (scope == .all and own_decode) plan.store();
     } else |e| {
         mlx.dropLatchedErrorUnless(had_error);
@@ -332,7 +338,7 @@ const warm_root: u64 = 1;
 /// kernel's compile here, not inside a request. A seeded and an unseeded request differ in the root only, and the
 /// filters are the kernel's inputs, so one setting warms them all.
 pub fn warmSampledVerdict(mdl: *dsv41_model.Model) !void {
-    if (!mdl.onEngine() or mdl.dspark == null) return;
+    if (!mdl.onEngine() or !mdl.hasDrafter()) return;
     const s = mlx.engine.stream();
     const vocab: c_int = @intCast(mdl.cfg.vocab);
     var mask = mlx.mlx_array_new();

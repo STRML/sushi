@@ -35,12 +35,15 @@ const Hooks = struct {
 
     /// The policy's default where DeepSeek's model is not loaded.
     pub fn stageBlock(xfm: *Trunk) u32 {
-        return if (dsv41_state.modelOf(xfm)) |m| m.cfg.dspark.block else arch_drafter_rounds.default_block;
+        const m = dsv41_state.modelOf(xfm) orelse return arch_drafter_rounds.default_block;
+        if (m.dfly) |df| return df.draftCount();
+        return m.cfg.dspark.block;
     }
 
     pub fn copyArm(xfm: *Trunk) ?drafter_round.CopyArm {
         const m = dsv41_state.modelOf(xfm) orelse return null;
-        return .{ .exact_rows = m.exactVerifyRows(), .block = m.cfg.dspark.block };
+        const blk: u32 = if (m.dfly) |df| df.draftCount() else m.cfg.dspark.block;
+        return .{ .exact_rows = m.exactVerifyRows(), .block = blk };
     }
 };
 

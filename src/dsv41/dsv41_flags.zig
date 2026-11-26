@@ -55,10 +55,14 @@ pub const serve = struct {
         const c = config.dsv41 orelse return;
         log.info("[dsv41] {d} bytes/token of compressed state\n", .{config.kvBytesPerToken()});
         if (config.drafterOn()) {
-            log.info("[spec] DeepSeek-V4.1-Flash decodes with DSpark ({d} stages, block {d}, resident; {s}{s})\n", .{ c.n_mtp, c.dspark.block, ctx.mtp_source, if (c.widthExactLayout()) "" else "; fixed width: this layout is not width-exact" });
+            if (c.dfly_dir != null) {
+                log.info("[spec] DeepSeek-V4.1-Flash decodes with DFly2 (3 MoE layers, block 5, resident; --drafter)\n", .{});
+            } else {
+                log.info("[spec] DeepSeek-V4.1-Flash decodes with DSpark ({d} stages, block {d}, resident; {s}{s})\n", .{ c.n_mtp, c.dspark.block, ctx.mtp_source, if (c.widthExactLayout()) "" else "; fixed width: this layout is not width-exact" });
+            }
             if (depth_bounds.active.explicit()) {
-                const range = drafter_rows.Range.of(depth_bounds.active, c.dspark.block);
-                log.info("[spec] DSpark verifies {d}..{d} rows a round (--mtp-min-depth/--mtp-max-depth)\n", .{ range.min_rows, range.max_rows });
+                const range = drafter_rows.Range.of(depth_bounds.active, if (c.dfly_dir != null) 5 else c.dspark.block);
+                log.info("[spec] {s} verifies {d}..{d} rows a round (--mtp-min-depth/--mtp-max-depth)\n", .{ if (c.dfly_dir != null) "DFly2" else "DSpark", range.min_rows, range.max_rows });
             }
         } else {
             const why: []const u8 = if (c.dspark.block == 0 or !source.shipsDspark(ctx.io, ctx.allocator, ctx.model_dir)) "no DSpark stages in this checkpoint" else "--no-mtp or model-settings mtp:false";
@@ -66,6 +70,12 @@ pub const serve = struct {
         }
     }
 };
+
+/// True when `--drafter` bound an arch-native DFly2 checkpoint that runs natively on Sushi Cooler.
+pub fn coolerNativeDrafter(config: *const model.ModelConfig) bool {
+    const c = config.dsv41 orelse return false;
+    return c.dfly_dir != null;
+}
 
 /// A launch flag with nothing to act on here; null when every flag given applies.
 pub fn refusal(config: *const model.ModelConfig, use: flags.LaunchFlagUse) ?[]const u8 {

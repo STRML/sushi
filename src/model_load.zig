@@ -1033,7 +1033,7 @@ pub fn planExpertStreamingWith(io: std.Io, allocator: std.mem.Allocator, config:
     split.trunk +|= coarseHeadBytes(&streamed) +| fp8ExpertScratchBytes(streamed.expert_layout, geometry) +| assistant_bytes +|
         admission.residentExtra(&streamed);
     if (!config.has_vision) split.vision = 0;
-    if (!config.stream_mtp_head) split.mtp = 0;
+    if (!config.stream_mtp_head or arch_load.nativeDrafterOn(config)) split.mtp = 0;
     const bill = expert_stream_mod.expertBillFor(allocator, model_dir, geometry, streamed.expert_layout) catch |err| {
         if (err == error.DropEmptiesRateGroup) log.err("--drop-expert {d} would leave a rate group of some layer with no expert; use a smaller n\n", .{config.drop_expert});
         return err;
@@ -1421,6 +1421,7 @@ pub const LoadDrafterDir = struct {
 
 /// A streamed Flash-Next load keeps the found DFlash2 drafter resident beside the trunk.
 pub fn streamedAssistantBytes(io: std.Io, allocator: std.mem.Allocator, config: *const ModelConfig, no_drafter: bool, drafter_dir: []const u8, model_dir: []const u8) !u64 {
+    if (try arch_load.nativeDrafterBytes(io, allocator, config, drafter_dir, no_drafter)) |bytes| return bytes;
     if (!arch_config.fact(config, "dflash_by_flag")) return 0;
     const found = LoadDrafterDir.resolve(io, allocator, config, no_drafter, drafter_dir, model_dir);
     defer found.deinit(allocator);
@@ -2213,6 +2214,8 @@ pub fn doLoadOnInferenceThread(sch: *Scheduler, params: anytype) !void {
         sch.allocator.free(params.config.expert_source_dir.?);
         params.config.expert_source_dir = null;
     };
+    try arch_load.bindNativeDrafter(sch.io, sch.allocator, params.config, params.drafter_dir, params.no_drafter);
+    const native_drafter = arch_load.nativeDrafterOn(params.config);
     var launch_buf: [384]u8 = undefined;
     if (launchRefusal(&launch_buf, params.config, params.kv_quant, sch.ctx_size_flag)) |r| {
         log.err("{s}\n", .{r.line});
@@ -2234,7 +2237,7 @@ pub fn doLoadOnInferenceThread(sch: *Scheduler, params: anytype) !void {
     // A resident load keeps the drafting head only where its arch says the pack ships it (`shipsHead`): the default
     // resolves off, an asked-for head the pack lacks is refused by name.
     var head_missing = false;
-    if (!streamed) if (arch_load.shipsHead(sch.io, sch.allocator, params.config, params.model_dir)) |ships| {
+    if (!streamed and !native_drafter) if (arch_load.shipsHead(sch.io, sch.allocator, params.config, params.model_dir)) |ships| {
         const mtp = mtpChoiceFor(params.mtp, params.config);
         const head = residentHead(mtp, ships) catch |e| {
             log.err("[mtp] the pack ships no drafting head; MTP is on ({s}), pass --no-mtp\n", .{mtp.sourceName()});
@@ -2247,22 +2250,24 @@ pub fn doLoadOnInferenceThread(sch: *Scheduler, params: anytype) !void {
         var budget = streaming_budget;
         const tier = ramDefaultTierFor(params.config);
         try requireBudgetSource(budget, tier);
-        const mtp = mtpChoiceFor(params.mtp, params.config);
-        const verdict = mtpStreamingVerdict(mtp, streamedHeadSupportedAt(sch.io, sch.allocator, params.config, params.model_dir));
-        switch (verdict) {
-            .refuse => {
-                log.err("[expert-stream] {s}; MTP is on ({s}), pass --no-mtp\n", .{ expert_stream_mod.MTP_UNSUPPORTED, mtp.sourceName() });
-                return error.ExpertStreamingMtpUnsupported;
-            },
-            .keep => {
-                log.info("[expert-stream] MTP head resident ({s}); routed experts stream\n", .{mtp.sourceName()});
-                params.config.stream_mtp_head = true;
-            },
-            .drop_settings => {
-                log.info("[expert-stream] model-settings mtp=true ignored: {s}\n", .{expert_stream_mod.MTP_UNSUPPORTED});
-                params.config.mtp_override = false;
-            },
-            .drop_default, .off => {},
+        if (!native_drafter) {
+            const mtp = mtpChoiceFor(params.mtp, params.config);
+            const verdict = mtpStreamingVerdict(mtp, streamedHeadSupportedAt(sch.io, sch.allocator, params.config, params.model_dir));
+            switch (verdict) {
+                .refuse => {
+                    log.err("[expert-stream] {s}; MTP is on ({s}), pass --no-mtp\n", .{ expert_stream_mod.MTP_UNSUPPORTED, mtp.sourceName() });
+                    return error.ExpertStreamingMtpUnsupported;
+                },
+                .keep => {
+                    log.info("[expert-stream] MTP head resident ({s}); routed experts stream\n", .{mtp.sourceName()});
+                    params.config.stream_mtp_head = true;
+                },
+                .drop_settings => {
+                    log.info("[expert-stream] model-settings mtp=true ignored: {s}\n", .{expert_stream_mod.MTP_UNSUPPORTED});
+                    params.config.mtp_override = false;
+                },
+                .drop_default, .off => {},
+            }
         }
         const assistant_bytes = try streamedAssistantBytes(sch.io, sch.allocator, params.config, params.no_drafter, params.drafter_dir, params.model_dir);
         budget = try withRamDefault(sch.io, sch.allocator, params.config, params.model_dir, budget, tier, load_vision, assistant_bytes, &settle_budget);

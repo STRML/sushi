@@ -142,6 +142,30 @@ pub fn drafterOff(config: *const ModelConfig, drafter_dir: []const u8) !bool {
     }
 }
 
+/// Bind an arch-native external drafter checkpoint (e.g. DS4.1 DFly2 via `--drafter <dir>`) before streaming/preflight planning.
+pub fn bindNativeDrafter(io: std.Io, allocator: std.mem.Allocator, config: *ModelConfig, drafter_dir: []const u8, no_drafter: bool) !void {
+    const tag = arch_config.tagOf(config) orelse return;
+    switch (tag) {
+        inline else => |t| if (comptime has(t, "bindNativeDrafter")) try L(t).bindNativeDrafter(io, allocator, config, drafter_dir, no_drafter),
+    }
+}
+
+/// True when the arch bound a native external drafter that replaces its built-in MTP/DSpark stages.
+pub fn nativeDrafterOn(config: *const ModelConfig) bool {
+    const tag = arch_config.tagOf(config) orelse return false;
+    switch (tag) {
+        inline else => |t| return if (comptime has(t, "nativeDrafterOn")) L(t).nativeDrafterOn(config) else false,
+    }
+}
+
+/// Resident bytes of an arch-native external drafter checkpoint (for `--ssd-budget-gb` and preflight billing); null if none.
+pub fn nativeDrafterBytes(io: std.Io, allocator: std.mem.Allocator, config: *const ModelConfig, drafter_dir: []const u8, no_drafter: bool) !?u64 {
+    const tag = arch_config.tagOf(config) orelse return null;
+    switch (tag) {
+        inline else => |t| return if (comptime has(t, "nativeDrafterBytes")) try L(t).nativeDrafterBytes(io, allocator, config, drafter_dir, no_drafter) else null,
+    }
+}
+
 /// The drafter's resident bytes once its request terms are stamped; null when the arch stages none.
 pub fn stageDrafter(io: std.Io, allocator: std.mem.Allocator, config: *ModelConfig, model_dir: []const u8, drafter_dir: []const u8, no_drafter: bool) !?u64 {
     const tag = arch_config.tagOf(config) orelse return null;

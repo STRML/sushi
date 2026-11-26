@@ -35,9 +35,9 @@ pub const State = struct {
         }
     }
 
-    /// DeepSeek cuts its own rows back to the accepted prefix (`dsv41_model.finishVerify`) when it drafts with DSpark.
+    /// DeepSeek cuts its own rows back to the accepted prefix (`dsv41_model.finishVerify`) when it drafts with DSpark or DFly2.
     pub fn specRollsBack(self: *const State) bool {
-        return if (self.model) |m| m.dspark != null else false;
+        return if (self.model) |m| m.hasDrafter() else false;
     }
 
     /// The stream the sampler and the token arrays run on after a forward: the engine's while decode runs there.

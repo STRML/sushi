@@ -4,7 +4,7 @@ const model = @import("../model.zig");
 const log = @import("../log.zig");
 const expert_quant = @import("../expert_quant.zig");
 const source = @import("dsv41_source.zig");
-const arch = @import("arch.zig");
+const dfly2 = @import("dsv41_dfly2.zig");
 const mlx = @import("../mlx.zig");
 const ModelConfig = model.ModelConfig;
 
@@ -16,7 +16,43 @@ pub fn weights(io: std.Io, allocator: std.mem.Allocator, model_dir: []const u8, 
         return error.ExpertLayoutUnsupported;
     }
     pipelines_before = mlx.engine.pipelinesMade().count;
-    return try source.loadResident(io, allocator, model_dir, .{ .dspark = arch.drafterOn(config), .vision = load_vision and config.has_vision });
+    const load_dspark = config.stream_mtp_head and config.dsv41.?.dfly_dir == null;
+    return try source.loadResident(io, allocator, model_dir, .{ .dspark = load_dspark, .vision = load_vision and config.has_vision });
+}
+
+/// Detect an external DFly2 checkpoint on `--drafter <path>` and stamp it onto `config.dsv41` so built-in `mtp.*` DSpark is skipped.
+pub fn bindNativeDrafter(io: std.Io, allocator: std.mem.Allocator, config: *ModelConfig, drafter_dir: []const u8, no_drafter: bool) !void {
+    if (no_drafter or drafter_dir.len == 0) return;
+    const c = &(config.dsv41 orelse return);
+    if (c.dfly_dir != null) return;
+    if (!dfly2.probeIsDfly2(io, allocator, drafter_dir)) return;
+    const bits = dfly2.denseBitsFromEnv();
+    c.dfly_dir = drafter_dir;
+    c.dfly_bytes = try dfly2.residentBytes(io, allocator, drafter_dir, bits);
+    config.stream_mtp_head = true;
+    log.info("[dfly2] using external DFly2 drafter {s} ({d:.2} GB, dense_bits={d}); skipping built-in mtp.* DSpark stages\n", .{
+        drafter_dir, @as(f64, @floatFromInt(c.dfly_bytes)) / 1e9, bits,
+    });
+}
+
+pub fn nativeDrafterOn(config: *const ModelConfig) bool {
+    const c = config.dsv41 orelse return false;
+    return c.dfly_dir != null;
+}
+
+pub fn nativeDrafterBytes(io: std.Io, allocator: std.mem.Allocator, config: *const ModelConfig, drafter_dir: []const u8, no_drafter: bool) !?u64 {
+    if (no_drafter) return null;
+    if (config.dsv41) |c| {
+        if (c.dfly_bytes > 0) return c.dfly_bytes;
+    }
+    if (drafter_dir.len == 0) return null;
+    if (!dfly2.probeIsDfly2(io, allocator, drafter_dir)) return null;
+    return try dfly2.residentBytes(io, allocator, drafter_dir, dfly2.denseBitsFromEnv());
+}
+
+/// Skip the generic DFlash2 sidecar loader when DFly2 is loaded natively inside `dsv41_model`.
+pub fn drafterOff(config: *const ModelConfig, _: []const u8) !bool {
+    return nativeDrafterOn(config);
 }
 
 /// The engine's pipelines before this load wrapped its first weight: the load's own ops on its weights make some, and
