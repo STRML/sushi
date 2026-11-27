@@ -28,6 +28,9 @@ const Refuse = struct {
     pub fn stageBlock(_: *trunk.Trunk) u32 {
         return default_block;
     }
+    pub fn initPolicy(_: *trunk.Trunk, bounds: @import("../mtp_depth_bounds.zig").Bounds) drafter_rows.Policy {
+        return drafter_rows.Policy.init(bounds, default_block);
+    }
 };
 
 /// The block a drafter-round policy assumes before a model says its own.
@@ -74,5 +77,11 @@ pub fn drafterDiag(xfm: *const trunk.Trunk) drafter_rows.Diag {
 pub fn stageBlock(xfm: *trunk.Trunk) u32 {
     switch (xfm.arch) {
         inline else => |t| return RoundsOf(t).stageBlock(xfm),
+    }
+}
+
+pub fn initPolicy(xfm: *trunk.Trunk, bounds: @import("../mtp_depth_bounds.zig").Bounds) drafter_rows.Policy {
+    switch (xfm.arch) {
+        inline else => |t| return if (@hasDecl(RoundsOf(t), "initPolicy")) RoundsOf(t).initPolicy(xfm, bounds) else drafter_rows.Policy.init(bounds, RoundsOf(t).stageBlock(xfm)),
     }
 }

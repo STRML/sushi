@@ -40,6 +40,11 @@ const Hooks = struct {
         return m.cfg.dspark.block;
     }
 
+    pub fn isDfly2(xfm: *Trunk) bool {
+        const m = dsv41_state.modelOf(xfm) orelse return false;
+        return m.dfly != null;
+    }
+
     pub fn copyArm(xfm: *Trunk) ?drafter_round.CopyArm {
         const m = dsv41_state.modelOf(xfm) orelse return null;
         const blk: u32 = if (m.dfly) |df| df.draftCount() else m.cfg.dspark.block;
@@ -56,6 +61,7 @@ pub const DrafterDiag = R.DrafterDiag;
 pub const parseDrafterDiag = R.parseDrafterDiag;
 pub const drafterDiag = R.drafterDiag;
 pub const stageBlock = R.stageBlock;
+pub const initPolicy = R.initPolicy;
 pub const drafterEligible = R.drafterEligible;
 pub const nextDrafterRound = R.nextDrafterRound;
 pub const measuredRound = R.measuredRound;

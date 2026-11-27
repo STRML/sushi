@@ -98,6 +98,14 @@ pub fn Rounds(comptime A: type) type {
             return A.stageBlock(xfm);
         }
 
+        pub fn initPolicy(xfm: *Trunk, bounds: @import("mtp_depth_bounds.zig").Bounds) drafter_rows.Policy {
+            const blk = A.stageBlock(xfm);
+            if (comptime @hasDecl(A, "isDfly2")) {
+                if (A.isDfly2(xfm)) return drafter_rows.Policy.initDfly2(bounds, blk);
+            }
+            return drafter_rows.Policy.init(bounds, blk);
+        }
+
         /// Drafts of the widest pass that still queues its routed chains: a copy round past them pays a wait a layer.
         const copy_narrow: usize = A.copy_narrow;
 

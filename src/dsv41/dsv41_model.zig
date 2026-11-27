@@ -1603,6 +1603,10 @@ pub fn memoryAudit(m: *const Model) !owned_mod.Audit {
 fn weightArrays(m: *const Model, out: *std.ArrayList(A)) !void {
     try out.appendSlice(m.gpa, m.owned.items);
     if (m.dspark) |ds| for (ds.stq) |rb| try out.appendSlice(m.gpa, rb.storage()[0..9]);
+    if (m.dfly) |df| {
+        try out.appendSlice(m.gpa, df.owned.items);
+        for (df.layers) |ly| if (ly.experts_stq) |rb| try out.appendSlice(m.gpa, rb.storage()[0..9]);
+    }
 }
 
 pub fn logMemory(m: *const Model) void {
@@ -1711,7 +1715,7 @@ pub fn hcCollapse(sc: *Scope, x: A, pre: A) !A {
 }
 
 /// `hcExpandOps` as one kernel where this GPU's f32 matmul is the one the kernel reproduces, else the chain.
-fn hcExpand(sc: *Scope, m: *const Model, x: A, y: A, post: A, comb: A) !A {
+pub fn hcExpand(sc: *Scope, m: *const Model, x: A, y: A, post: A, comb: A) !A {
     if (fusedOn(sc, m) and kernels.hcExpandServes(x)) return kernels.hcExpandFused(sc, x, y, post, comb);
     return hcExpandOps(sc, x, y, post, comb);
 }

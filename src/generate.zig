@@ -2086,7 +2086,7 @@ pub const Generator = struct {
                 .prng = std.Random.DefaultPrng.init(sampling.seed orelse @intCast(std.Io.Timestamp.now(io, .real).toMilliseconds())),
                 .drafter_on = options.drafter_enabled and drafter_rows.eligible(sampling),
                 .drafter_diag = arch_drafter_rounds.drafterDiag(xfm),
-                .drafter_policy = drafter_rows.Policy.init(depth_bounds.active, arch_drafter_rounds.stageBlock(xfm)),
+                .drafter_policy = arch_drafter_rounds.initPolicy(xfm, depth_bounds.active),
             };
             gen.pending = .{ .logits = logits };
             held = .{ .ctx = null };
@@ -2233,7 +2233,7 @@ pub const Generator = struct {
                 .prompt_ids_alloc = allocator,
                 .drafter_on = options.drafter_enabled and drafter_rows.eligible(sampling),
                 .drafter_diag = arch_drafter_rounds.drafterDiag(xfm),
-                .drafter_policy = drafter_rows.Policy.init(depth_bounds.active, arch_drafter_rounds.stageBlock(xfm)),
+                .drafter_policy = arch_drafter_rounds.initPolicy(xfm, depth_bounds.active),
             };
             attachCp(&gen, &ssm_checkpoints, allocator, ssm_cp_peak);
             return gen;

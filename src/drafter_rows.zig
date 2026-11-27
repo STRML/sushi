@@ -152,6 +152,7 @@ pub const Policy = struct {
     pub const short_drafts: u32 = 2;
 
     low_stages: u2 = 0,
+    allow_short_drafts: bool = true,
     gate: spec_cost_gate.Gate = .{},
     calib: dflash_policy.Calibration = identityCalibration(),
     cost: Cost = .{},
@@ -174,6 +175,18 @@ pub const Policy = struct {
         return .{ .range = Range.of(bounds, block_drafts) };
     }
 
+    /// DFly2 external drafter policy: disables `short_drafts = 2` (which traps a 3-layer MoE block drafter
+    /// in unprofitable narrow rounds where escaping requires 100% 2/2 acceptance), uses lighter calibration
+    /// pseudo-counts for synthesized softmax confidence, and seeds a realistic draft_ms prior.
+    pub fn initDfly2(bounds: depth_bounds.Bounds, block_drafts: u32) Policy {
+        return .{
+            .range = Range.of(bounds, block_drafts),
+            .allow_short_drafts = false,
+            .calib = .{ .identity_prior = true, .seen = @splat(6) },
+            .cost = .{ .draft_ms = 8 },
+        };
+    }
+
     /// Whether this tick drafts a block or is a plain one-row step. A draft costs its forward whether or not any
     /// row is kept, so drafts that lose against plain steps back the next ones off, doubling to a cap. One
     /// dismissed block does not: blocks are bimodal, and the next one pays whatever the plain steps in between.
@@ -189,7 +202,7 @@ pub const Policy = struct {
     }
 
     pub fn draftLimit(self: *const Policy) ?u32 {
-        return if (self.low_stages == 3 and self.range.min_rows == 1) short_drafts else null;
+        return if (self.allow_short_drafts and self.low_stages == 3 and self.range.min_rows == 1) short_drafts else null;
     }
 
     /// Rows (t1 included) to verify of a block whose drafts carry confidence logits `conf`.

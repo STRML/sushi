@@ -28,6 +28,7 @@ const recipe_env = [_][*:0]const u8{
     "SUSHI_DSV41_STQ_ROUTER_SCALE",
     "SUSHI_DSV41_CAPTURE_LEAN",
     "SUSHI_DFLY2_DENSE_BITS",
+    "SUSHI_DFLY2_TOPK_HEAD",
 };
 
 /// Which pack and which warm; the build part is `cooler_pipelines.buildKey`.
