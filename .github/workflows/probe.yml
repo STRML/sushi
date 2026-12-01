@@ -5,72 +5,43 @@ on:
     branches: [ci/probe]
 
 jobs:
-  guards-linux:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - run: python3 -m pip install --quiet pyyaml
-      - name: hermetic guards on Linux
-        continue-on-error: true
-        run: bash tests/hermetic_guards.sh
-
-  mac:
+  leg:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: host, args: "test-host -Doptimize=ReleaseFast" }
+          - { name: kernels-debug, args: "test -Dtest-step=test-kernels-core -Dtest-step=test-kernels-route -Doptimize=Debug --maxrss 7G" }
+          - { name: kernels-rf, args: "test -Dtest-step=test-kernels-core -Dtest-step=test-kernels-route -Doptimize=ReleaseFast --maxrss 7G" }
+          - { name: server-rf, args: "test -Dtest-step=test-server -Doptimize=ReleaseFast --maxrss 11G" }
+          - { name: cooler-req-debug, args: "test -Dtest-step=cooler-requests -Dtest-step=cooler-restore -Doptimize=Debug --maxrss 11G" }
+    name: ${{ matrix.name }}
     runs-on: macos-26
-    timeout-minutes: 150
+    timeout-minutes: 90
     steps:
-      - name: Runner hardware
-        run: |
-          sysctl hw.memsize hw.ncpu hw.perflevel0.physicalcpu hw.model || true
-          sw_vers
-          system_profiler SPDisplaysDataType
-          df -h /
       - uses: actions/checkout@v4
         with:
           submodules: recursive
       - name: Set up the build
         uses: ./.github/actions/setup-build
-      - name: test-plan
-        run: |
-          zig build test-plan -Doptimize=ReleaseFast
-          python3 -c 'import json;p=json.load(open("zig-out/test-plan.json"));print(json.dumps(p,indent=1)[:20000])'
-      - name: Metal device as MTLCreateSystemDefaultDevice sees it
-        run: |
-          cat > $RUNNER_TEMP/dev.swift <<'EOF'
-          import Metal
-          let d = MTLCreateSystemDefaultDevice()!
-          print("name:", d.name, "apple9:", d.supportsFamily(.apple9), "apple7:", d.supportsFamily(.apple7), "maxBuf:", d.maxBufferLength, "wsRec:", d.recommendedMaxWorkingSetSize)
-          EOF
-          swift $RUNNER_TEMP/dev.swift || true
-      - name: build sushi (ReleaseFast)
-        run: /usr/bin/time -l zig build -Doptimize=ReleaseFast --summary all 2>&1 | tail -40
-      - name: test-build (ReleaseFast)
+      - name: run
         continue-on-error: true
-        run: /usr/bin/time -l zig build test-build -Doptimize=ReleaseFast --summary all 2>&1 | tail -80
-      - name: test (ReleaseFast, no fixtures)
-        continue-on-error: true
-        timeout-minutes: 75
-        run: zig build test -Doptimize=ReleaseFast --summary all -Dtest-log=$RUNNER_TEMP/tests.tsv 2>&1 | tail -250
-      - name: test log summary
+        env:
+          ARGS: ${{ matrix.args }}
+        run: |
+          # shellcheck disable=SC2086
+          /usr/bin/time -l zig build $ARGS --summary all -Dtest-log=$RUNNER_TEMP/tests.tsv 2>&1 | tail -150
+      - name: summary
         if: always()
         run: |
           python3 - "$RUNNER_TEMP/tests.tsv" <<'EOF' || true
           import sys, collections
-          c = collections.Counter(); ms = collections.Counter(); fails = []
+          c = collections.Counter(); fails = []; skips = collections.Counter()
           for line in open(sys.argv[1]):
               f = line.rstrip("\n").split("\t")
               if len(f) < 5: print("RAW", line.strip()); continue
               c[(f[1], f[2])] += 1
-              try: ms[f[1]] += int(f[3])
-              except ValueError: pass
-              if f[2] == "FAIL": fails.append(line.strip())
+              if f[2] == "FAIL": fails.append("\t".join(f[1:6])[:300])
           for k in sorted(c): print(k, c[k])
-          for s, t in ms.most_common(): print("ms", s, t)
-          print("\n".join(fails[:80]))
+          print("\n".join(fails[:60]))
           EOF
-      - name: hermetic guards on macOS
-        if: always()
-        continue-on-error: true
-        run: |
-          python3 -m pip install --quiet --break-system-packages pyyaml || python3 -m pip install --quiet --user pyyaml || true
-          bash tests/hermetic_guards.sh
