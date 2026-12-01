@@ -11,7 +11,6 @@ const chat_mod = @import("chat.zig");
 const launch_state = @import("server_state.zig");
 const model_mod = @import("model.zig");
 const request_media = @import("request_media.zig");
-const server = @import("server.zig");
 const mtp_plan = @import("mtp_plan.zig");
 const slot_admission = @import("slot_admission.zig");
 const std = @import("std");
@@ -418,6 +417,7 @@ test "the width the scheduler runs a request at is the one its admission bill wa
 }
 
 test "a model loaded while decoder pools are lent pins its auto-context and prefill chunk with them in use, as admission reads them" {
+    try @import("mlx.zig").requireGpu();
     const status = @import("status.zig");
     const avail_was = status.available_mem_override;
     status.available_mem_override = 1 << 40;
@@ -766,7 +766,7 @@ test "a 64 GB Mac at a declared 59,000 MB serves the 2.75 pack at kv8 to 262,144
             cfg.pinned_context = context;
             const whole = bills.prefillAdmissionBill(&cfg, null, context - 32_000, 32_000, kv8, false, null, .{ .mtp_on = true });
             try testing.expect(whole.fits());
-            try testing.expectEqual(@as(?request_media.MediaFault, null), server.towerFitFault(&cfg, &shot, &.{}, shot_rows, request_media.visionEncodeAvailable(&cfg)));
+            try testing.expectEqual(@as(?request_media.MediaFault, null), request_media.towerFitFault(&cfg, &shot, &.{}, shot_rows, request_media.visionEncodeAvailable(&cfg)));
         }
         // The same verdict and the same figures at every reading.
         if (first) |f| {
@@ -1850,7 +1850,7 @@ test "bills: Qwen HC (K=10240) and grouped MoE +16 pad boundary billing on M5" {
 test "bills: Trunk.init scans per-tensor affine quant and model_load.initTrunk propagates profile" {
     const affine_int8 = @import("affine_int8_nax.zig");
     const mlx = @import("mlx.zig");
-    const model_load = @import("model_load.zig");
+    const load_weights = @import("model_load/weights.zig");
     const nax_gate = @import("nax_gate.zig");
     if (!nax_gate.verifyQmmNaxAvailable()) return error.SkipZigTest;
 
@@ -1897,7 +1897,7 @@ test "bills: Trunk.init scans per-tensor affine quant and model_load.initTrunk p
             .norm_has_offset = false,
             .tie_word_embeddings = false,
         };
-        var t = try model_load.initTrunk(testing.io, testing.allocator, &cfg, &weights);
+        var t = try load_weights.initTrunk(testing.io, testing.allocator, &cfg, &weights);
         defer t.deinit();
 
         try testing.expect(cfg.affine_prefill.scanned);
@@ -1934,7 +1934,7 @@ test "bills: Trunk.init scans per-tensor affine quant and model_load.initTrunk p
             .norm_has_offset = false,
             .tie_word_embeddings = false,
         };
-        var t = try model_load.initTrunk(testing.io, testing.allocator, &cfg, &weights);
+        var t = try load_weights.initTrunk(testing.io, testing.allocator, &cfg, &weights);
         defer t.deinit();
 
         try testing.expect(cfg.affine_prefill.scanned);
@@ -1969,7 +1969,7 @@ test "bills: Trunk.init scans per-tensor affine quant and model_load.initTrunk p
             .norm_has_offset = false,
             .tie_word_embeddings = false,
         };
-        var t = try model_load.initTrunk(testing.io, testing.allocator, &cfg, &weights);
+        var t = try load_weights.initTrunk(testing.io, testing.allocator, &cfg, &weights);
         defer t.deinit();
 
         try testing.expect(cfg.affine_prefill.scanned);

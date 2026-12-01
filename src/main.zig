@@ -2,6 +2,10 @@ const std = @import("std");
 const settings_resolve = @import("settings_resolve.zig");
 const pipeline_manifest = @import("pipeline_manifest.zig");
 const http = @import("http.zig");
+const http_conn = @import("http_conn.zig");
+const request_arm = @import("request_arm.zig");
+const request_policy = @import("request_policy.zig");
+const bills = @import("bills.zig");
 const build_options = @import("build_options");
 // pub: src/exl3 reaches mlx, log and io_util through its host root.
 pub const mlx = @import("mlx.zig");
@@ -43,6 +47,8 @@ const bills_machine = @import("bills_machine.zig");
 const bills_refusal = @import("bills_refusal.zig");
 const scheduler_mod = @import("scheduler.zig");
 const model_load = @import("model_load.zig");
+const load_settings = @import("model_load/settings.zig");
+const load_weights = @import("model_load/weights.zig");
 const expert_plan = @import("expert_plan.zig");
 const model_settings_mod = @import("model_settings.zig");
 const cli_mod = @import("cli.zig");
@@ -160,8 +166,8 @@ fn runCli(init: std.process.Init) !void {
     // launch flags. See server.mlxCacheLimitBytes for why MLX's own default
     // (~121 GB on a 128 GB Mac) is no defense.
     if (commandUsesGpu(init.minimal.args)) {
-        server_mod.applyMlxCacheLimit();
-        server_mod.resolveMlxCadence();
+        gpu_mem.applyMlxCacheLimit();
+        gpu_mem.resolveMlxCadence();
         // The engine's own reading of the GPU, on the main thread before any other asks.
         _ = mlx.engine.matrixUnits();
         settleDeviceReads();
@@ -622,7 +628,7 @@ fn runCli(init: std.process.Init) !void {
             server_state.prefix_cache_disk_source = .flag;
         } else if (std.mem.eql(u8, args[i], "--preserve-thinking") and flag_value.follows(args, i)) {
             i += 1;
-            model_settings_mod.preserve_thinking_flag = server_mod.parseOnOff(args[i]) orelse {
+            model_settings_mod.preserve_thinking_flag = request_arm.parseOnOff(args[i]) orelse {
                 log.err("--preserve-thinking: expected on or off; got '{s}'\n", .{args[i]});
                 std.process.exit(1);
             };
@@ -631,7 +637,7 @@ fn runCli(init: std.process.Init) !void {
             server_state.ssm_checkpoint_max = flagInt(u32, "--ssm-checkpoint-max", args[i], 0);
         } else if (std.mem.eql(u8, args[i], "--wired-margin-gib") and flag_value.follows(args, i)) {
             i += 1;
-            server_state.wired_margin_flag_bytes = server_mod.parseWiredMarginGib(args[i]) catch {
+            server_state.wired_margin_flag_bytes = bills_machine.parseWiredMarginGib(args[i]) catch {
                 log.err("--wired-margin-gib: expected an integer {d}..{d}, got '{s}'\n", .{ model_settings_mod.wired_margin_gib_min, model_settings_mod.wired_margin_gib_max, args[i] });
                 std.process.exit(1);
             };
@@ -1009,7 +1015,7 @@ fn runCli(init: std.process.Init) !void {
     // In serve mode, check if the port is already in use before loading the model
     // (model loading takes seconds — fail fast instead of wasting time)
     if (serve_mode and bench_run == null) {
-        http.ensurePortFree(io, host, port) catch |err| {
+        http_conn.ensurePortFree(io, host, port) catch |err| {
             var msg_buf: [512]u8 = undefined;
             if (http.startupRefusal(err, host, port, &msg_buf)) |msg| {
                 log.err("{s}\n", .{msg});
@@ -1141,7 +1147,7 @@ fn runCli(init: std.process.Init) !void {
     config.tp_size = tp_size_flag;
     config.tp_coord = tp_coord_flag;
     config.ibv_devices = ibv_devices_flag;
-    model_load.applyModelSettings(config, model_settings_mod.overrideFor(allocator, io, model_dir));
+    load_settings.applyModelSettings(config, model_settings_mod.overrideFor(allocator, io, model_dir));
     if (effort_mod.think_effort_flag) |e| if (effort_mod.servedArms(config.model_type)) |served| {
         var choices: [std.enums.values(effort_mod.Effort).len]effort_mod.Effort = undefined;
         if (effort_mod.resolve(served.slice(), e)) |pick| {
@@ -1312,15 +1318,15 @@ fn runCli(init: std.process.Init) !void {
             .prefix_cache_capacity = server_state.prefix_cache_capacity,
             .prefix_cache_ram_enabled = server_state.prefix_cache_ram_enabled,
             .prefix_cache_mem_bytes = server_state.prefix_cache_mem_bytes,
-            .prefix_cache_mem_resolver = server_mod.prefixCacheMemForLoad,
+            .prefix_cache_mem_resolver = bills.prefixCacheMemForLoad,
             .prefix_cache_disk_bytes = server_state.prefix_cache_disk_bytes,
-            .prefix_cache_disk_resolver = server_mod.prefixCacheDiskForLoad,
+            .prefix_cache_disk_resolver = bills.prefixCacheDiskForLoad,
             .memory_budget_tenths = memory_budget_tenths,
             .ssd_budget_bytes = ssd_budget_bytes,
             .expert_cache_fit_resolver = streaming_budget.expertCacheFitForLoad,
-            .ssm_checkpoint_stride = server_mod.effectiveSsmCheckpointStride(server_state.ssm_checkpoint_stride, server_state.prefix_cache_capacity, server_state.prefix_cache_ram_enabled, server_state.prefix_cache_disk_bytes),
+            .ssm_checkpoint_stride = bills.effectiveSsmCheckpointStride(server_state.ssm_checkpoint_stride, server_state.prefix_cache_capacity, server_state.prefix_cache_ram_enabled, server_state.prefix_cache_disk_bytes),
             .ssm_checkpoint_max = server_state.ssm_checkpoint_max,
-            .tokenize_cache_entries = server_mod.tokenize_cache_entries,
+            .tokenize_cache_entries = request_policy.tokenize_cache_entries,
             .metrics = metrics_mod.current(),
         };
         var serve_cfg = launch_serve.serverConfig();
@@ -1342,15 +1348,15 @@ fn runCli(init: std.process.Init) !void {
             return error.ExpertStreamingRequired;
         }
         var launch_buf: [384]u8 = undefined;
-        if (model_load.launchRefusalFor(&launch_buf, config, kv_quant_flag, ctx_size, .offline)) |r| {
+        if (load_settings.launchRefusalFor(&launch_buf, config, kv_quant_flag, ctx_size, trunk.Trunk.mtp_head_kv_quant_flag, .offline)) |r| {
             log.err("{s}\n", .{r.line});
             return r.err;
         }
-        model_load.logIgnoredSettings(config);
+        load_settings.logIgnoredSettings(config);
         log.info("Loading weights...\n", .{});
         var weights: model_mod.Weights = undefined;
         var xfm: trunk.Trunk = undefined;
-        try model_load.loadTrunkCore(io, allocator, .{
+        try load_weights.loadTrunkCore(io, allocator, .{
             .profile = .offline,
             .model_dir = model_dir,
             .config = config,
@@ -1364,16 +1370,16 @@ fn runCli(init: std.process.Init) !void {
         xfm.spec.round_cost.layout = round_cost_mod.layoutFor(config);
 
         // Reserved-token suppression, same derivation as the serve path.
-        try model_load.bindTokenizerRuntime(config, tok, chat_config, &xfm);
+        try load_weights.bindTokenizerRuntime(config, tok, chat_config, &xfm);
 
         // Honor --kv-quant in offline mode too. The serve path threads this
         // through Slot caches via the scheduler; here we swap the
         // Trunk's own legacy cache to match.
-        const kv_cache = server_mod.kvCacheForLaunch(config, kv_quant_flag);
+        const kv_cache = bills.kvCacheForLaunch(config, kv_quant_flag);
         log.info("[kv-cache] {s} ({s})\n", .{ kv_cache.label(), kv_cache.sourceName() });
-        const mtp_choice = model_load.mtpChoiceFor(mtp_flag, config);
+        const mtp_choice = load_settings.mtpChoiceFor(mtp_flag, config);
         log.info("[mtp] {s} ({s})\n", .{ mtp_choice.label(), mtp_choice.sourceName() });
-        try model_load.applyRuntimeSetup(.{
+        try load_weights.applyRuntimeSetup(.{
             .profile = .offline,
             .config = config,
             .xfm = &xfm,
@@ -1581,14 +1587,14 @@ fn runHeadlessServe(
         .prefix_cache_capacity = server_state.prefix_cache_capacity,
         .prefix_cache_ram_enabled = server_state.prefix_cache_ram_enabled,
         .prefix_cache_mem_bytes = server_state.prefix_cache_mem_bytes,
-        .prefix_cache_mem_resolver = server_mod.prefixCacheMemForLoad,
-        .prefix_cache_disk_resolver = server_mod.prefixCacheDiskForLoad,
+        .prefix_cache_mem_resolver = bills.prefixCacheMemForLoad,
+        .prefix_cache_disk_resolver = bills.prefixCacheDiskForLoad,
         .memory_budget_tenths = memory_budget_tenths,
         .ssd_budget_bytes = ssd_budget_bytes,
         .expert_cache_fit_resolver = streaming_budget.expertCacheFitForLoad,
         .ssm_checkpoint_stride = server_state.ssm_checkpoint_stride,
         .ssm_checkpoint_max = server_state.ssm_checkpoint_max,
-        .tokenize_cache_entries = server_mod.tokenize_cache_entries,
+        .tokenize_cache_entries = request_policy.tokenize_cache_entries,
         .metrics = metrics_mod.current(),
     };
 

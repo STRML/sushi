@@ -16,29 +16,33 @@ const model_registry_mod = @import("../model_registry.zig");
 const model_settings = @import("../model_settings.zig");
 const log = @import("../log.zig");
 const dsv41_model = @import("dsv41_model.zig");
+const dsv41_store = @import("dsv41_store.zig");
+const dsv41_model_test = @import("dsv41_model_test.zig");
 const Trunk = transformer_mod.Trunk;
 const ModelConfig = model_mod.ModelConfig;
 const Generator = generate_mod.Generator;
 const decode_constraints = @import("../decode_constraints.zig");
 const testing = std.testing;
 const scheduler_mod = @import("../scheduler.zig");
-const model_load = @import("../model_load.zig");
+const bills = @import("../bills.zig");
+const model_load_settings = @import("../model_load/settings.zig");
+const model_load_streaming = @import("../model_load/streaming.zig");
 const streaming_budget = @import("../streaming_budget.zig");
 const Scheduler = scheduler_mod.Scheduler;
 const Slot = scheduler_mod.Slot;
 const SpecTickMode = sched_policy.SpecTickMode;
-const billedFillPeakBytes = model_load.billedFillPeakBytes;
-const coldLoadVision = model_load.coldLoadVision;
+const billedFillPeakBytes = bills.billedFillPeakBytes;
+const coldLoadVision = model_load_settings.coldLoadVision;
 const commitCancelledAtCleanup = scheduler_mod.commitCancelledAtCleanup;
 const cullDecodingWith = scheduler_mod.cullDecodingWith;
-const loadStagingBytes = model_load.loadStagingBytes;
-const planExpertStreaming = model_load.planExpertStreaming;
+const loadStagingBytes = bills.loadStagingBytes;
+const planExpertStreaming = model_load_streaming.planExpertStreaming;
 const resolveExpertCache = streaming_budget.resolveExpertCache;
 const resolveStreamedVision = streaming_budget.resolveStreamedVision;
 const slotStateBytes = scheduler_mod.slotStateBytes;
 const specTickMode = sched_policy.specTickMode;
 const thinkBoundForcesPlain = scheduler_mod.thinkBoundForcesPlain;
-const visionChoiceFor = model_load.visionChoiceFor;
+const visionChoiceFor = model_load_settings.visionChoiceFor;
 
 test "a DeepSeek ledger carries the MLX pool and gives that many bytes up from the expert cache" {
     const GiB: u64 = 1 << 30;
@@ -146,7 +150,7 @@ pub fn dsv41ModelStateBytes(entry: *model_registry_mod.LoadedModel) u64 {
         }
         return bytes;
     }
-    var bytes: u64 = if (dsv.dec_state) |*st| @import("dsv41_model.zig").stateBytes(st) else 0;
+    var bytes: u64 = if (dsv.dec_state) |*st| dsv41_store.stateBytes(st) else 0;
     if (entry.prefix_cache) |*hc| bytes += dsv41_prefix.liveBytes(hc);
     return bytes;
 }
@@ -394,14 +398,14 @@ test "a DeepSeek slot's state bytes hold the model's rows and windows and the li
     if (comptime !prefix_arch.has("dsv41")) return error.SkipZigTest;
     try mlx.requireGpu();
     const a = testing.allocator;
-    const dir = try dsv41_model.fixtureDir();
-    var fx = try dsv41_model.loadFixture(dir, "fixture_noqat.safetensors");
+    const dir = try dsv41_model_test.fixtureDir();
+    var fx = try dsv41_model_test.loadFixture(dir, "fixture_noqat.safetensors");
     defer fx.deinit();
     var sc = @import("dsv41_scope.zig").Scope.plain(a, mlx.gpuStream());
     defer sc.deinit();
-    const ids = try dsv41_model.tokens(&sc, &fx);
+    const ids = try dsv41_model_test.tokens(&sc, &fx);
     defer a.free(ids);
-    const m = try dsv41_model.tinyModel(dir, .{ .act = .bfloat16, .dspark = true }, mlx.gpuStream());
+    const m = try dsv41_model_test.tinyModel(dir, .{ .act = .bfloat16, .dspark = true }, mlx.gpuStream());
     defer m.deinit();
     _ = mlx.mlx_array_free(try dsv41_model.extend(m, ids[0..40], .last));
 
@@ -425,7 +429,7 @@ test "a DeepSeek slot's state bytes hold the model's rows and windows and the li
     slot.request = null;
     slot.legacy_gen = null;
 
-    const rows_and_windows = dsv41_model.stateBytes(&m.dec_state.?);
+    const rows_and_windows = dsv41_store.stateBytes(&m.dec_state.?);
     try testing.expect(rows_and_windows > 0);
     try testing.expect(dsv41_prefix.liveOf(hc).bytes() > 0);
     try testing.expectEqual(rows_and_windows + dsv41_prefix.liveOf(hc).bytes(), slotStateBytes(&slot));

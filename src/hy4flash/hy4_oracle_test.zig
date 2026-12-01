@@ -889,6 +889,7 @@ test "hy4 served: with its experts streamed from SSD through a cache of 4 slots 
 
 fn servedTinySaid(streamed: bool) !void {
     servedTiny(streamed) catch |e| {
+        if (e == error.SkipZigTest) return e;
         var said: [512]u8 = undefined;
         std.debug.print("\nserved: {t}: {s}\n", .{ e, mlx.takeError(&said) orelse "(no message)" });
         if (@errorReturnTrace()) |tr| std.debug.dumpErrorReturnTrace(tr);
@@ -1696,7 +1697,7 @@ test "hy4 prefix: the points a long prefill and its live record keep hold their 
         h.* = try prefix.pointsHeldBytes(m);
         const points = live.points.items.len + m.req().live_points.items.len;
         errdefer std.debug.print("[hy4-points] {d} points at {d} hold {d} B; a point is billed {d} B\n", .{ points, len, h.*, B.pointBytes(&t.config, 8) });
-        try testing.expectEqual(prefix.record_point_cap + hy4_model.Model.live_point_cap, points);
+        try testing.expectEqual(prefix.record_point_cap + @import("hy4_kv.zig").live_point_cap, points);
         try testing.expect(h.* <= points * B.pointBytes(&t.config, 8));
     }
     try testing.expectEqual(held[0], held[1]);
@@ -1734,9 +1735,10 @@ test "hy4 bill: the state a prefill leaves holds exactly its arrays' bytes, whic
         mlx.engine.close();
         mlx.engine.trim();
         const held = (mlx.engine.poolTotal() - mlx.engine.poolFree()) -| in_use0;
-        var arrays: [hy4_model.max_state_arrays]Arr = undefined;
+        const hy4_kv = @import("hy4_kv.zig");
+        var arrays: [hy4_kv.max_state_arrays]Arr = undefined;
         var own: u64 = 0;
-        for (m.req().state[0..t.config.layers]) |*st| for (hy4_model.stateArrays(st, &arrays)) |arr| {
+        for (m.req().state[0..t.config.layers]) |*st| for (hy4_kv.stateArrays(st, &arrays)) |arr| {
             own += @import("../tensor/pool_class.zig").poolBytes(@intCast(@import("../ssm_cache.zig").arrayBytes(arr)));
         };
         const state_billed = B.stateBytes(&t.config, kv, len);
@@ -1758,8 +1760,9 @@ test "hy4 bill: the state a prefill leaves holds exactly its arrays' bytes, whic
 /// reads it.
 fn lazyStateArrays(m: anytype, layers: usize) usize {
     var lazy: usize = 0;
-    var arrays: [@import("hy4_model.zig").max_state_arrays]Arr = undefined;
-    for (m.req().state[0..layers]) |*st| for (@import("hy4_model.zig").stateArrays(st, &arrays)) |arr| {
+    const hy4_kv = @import("hy4_kv.zig");
+    var arrays: [hy4_kv.max_state_arrays]Arr = undefined;
+    for (m.req().state[0..layers]) |*st| for (hy4_kv.stateArrays(st, &arrays)) |arr| {
         var avail = false;
         _ = mlx._mlx_array_is_available(&avail, arr);
         if (!avail) lazy += 1;
@@ -2259,14 +2262,14 @@ test "hy4 bill: a load's preflight prices its explicit context on the room the w
     defer config.deinit(a);
     const Seen = struct {
         var budget: u64 = 0;
-        fn bill(_: *const model_mod.ModelConfig, room: u64) ?@import("../model_load.zig").LoadServingBill {
+        fn bill(_: *const model_mod.ModelConfig, room: u64) ?@import("../scheduler/services.zig").LoadServingBill {
             budget = room;
             return null;
         }
     };
     const weights: u64 = 80 << 30;
     const avail: u64 = 100 << 30;
-    _ = @import("../model_load.zig").preflightServing(&config, weights, false, .{ .bytes = avail, .free = avail }, &Seen.bill);
+    _ = @import("../model_load/settings.zig").preflightServing(&config, weights, false, .{ .bytes = avail, .free = avail }, &Seen.bill);
     try testing.expectEqual(avail - weights, Seen.budget);
 }
 
@@ -2313,11 +2316,11 @@ test "hy4 bill: with no bound named, the max is 4096, and a given min wider than
     // A bound-free Hy4 load takes the 8192 base it always had, for the checkpoint stride and the bills.
     sr.launch = .{};
     try testing.expectEqual(@as(u32, 8192), bills_ledger.checkpointStrideBase(&config));
-    try testing.expectEqual(@as(u32, 8192), @import("../model_load.zig").ssdHoldStride(&config, 256));
+    try testing.expectEqual(@as(u32, 8192), @import("../model_load/settings.zig").ssdHoldStride(&config, 256));
     // A named max moves both, so a 2048-grid point is on the SSD tier's hold grid.
     sr.launch = .{ .prefill_chunk_max = 2048 };
     try testing.expectEqual(@as(u32, 2048), bills_ledger.checkpointStrideBase(&config));
-    try testing.expectEqual(@as(u32, 2048), @import("../model_load.zig").ssdHoldStride(&config, 256));
+    try testing.expectEqual(@as(u32, 2048), @import("../model_load/settings.zig").ssdHoldStride(&config, 256));
     sr.launch = .{ .prefill_chunk_max = 8192 };
     try testing.expectEqual(bills_ledger.ChunkBounds{ .min = 512, .max = 8192, .max_given = true }, try boundsOf(bills_ledger.prefillChunkBounds(&buf, &config)));
 }

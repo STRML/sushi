@@ -77,9 +77,11 @@ test {
     _ = @import("flag_value.zig");
     _ = @import("cli_error.zig");
     _ = @import("http.zig");
+    _ = @import("request_arm.zig");
     _ = @import("request_model.zig");
     _ = @import("request_parse.zig");
     _ = @import("request_fields.zig");
+    _ = @import("web_tools.zig");
     _ = @import("server_state.zig");
     _ = @import("settings_resolve.zig");
     _ = @import("stop_sequences.zig");
@@ -149,6 +151,7 @@ test {
     _ = @import("fill_marks.zig");
     _ = @import("ledger.zig");
     _ = @import("load_clock.zig");
+    _ = @import("model_load/settings.zig");
     _ = @import("static_bill.zig");
     _ = @import("tensor/plan/plan_trace.zig");
     _ = @import("tensor/plan/plan_region.zig");

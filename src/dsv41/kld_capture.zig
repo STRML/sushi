@@ -25,6 +25,10 @@ const model = @import("../model.zig");
 const kld = @import("../kld.zig");
 const fixture_mod = @import("../kld_fixture.zig");
 const dsv = @import("dsv41_model.zig");
+const dsv_fwd = @import("dsv41_forward.zig");
+const dsv_w = @import("dsv41_weights.zig");
+const dsv_store = @import("dsv41_store.zig");
+const dsv_test = @import("dsv41_model_test.zig");
 const dsv_cfg = @import("dsv41_config.zig");
 const dsv_stream = @import("dsv41_stream.zig");
 const dsv_source = @import("dsv41_source.zig");
@@ -35,7 +39,8 @@ const tokenizer_mod = @import("../tokenizer.zig");
 const expert_plan = @import("../expert_plan.zig");
 const expert_metrics = @import("../expert_stream/metrics.zig");
 const util = @import("../kld_capture_util.zig");
-const model_load = @import("../model_load.zig");
+const model_load_streaming = @import("../model_load/streaming.zig");
+const model_load_weights = @import("../model_load/weights.zig");
 const streaming_budget = @import("../streaming_budget.zig");
 const bills_machine = @import("../bills_machine.zig");
 const log = @import("../log.zig");
@@ -188,7 +193,7 @@ fn sizeBatch(io: std.Io, a: std.mem.Allocator, cfg: *const model.ModelConfig, op
     const dc = cfg.dsv41.?;
     const asked = streaming_budget.resolveBudget(opts.memory_budget_tenths, opts.ssd_budget_bytes, cfg.overrides.memory_budget_tenths, cfg.overrides.ssd_budget_gb, cfg.supportsExpertStreaming());
     var settle: bills_machine.SettleBudget = .{};
-    const budget = try model_load.withRamDefault(io, a, cfg, opts.model_dir, asked, tier, false, 0, &settle);
+    const budget = try model_load_streaming.withRamDefault(io, a, cfg, opts.model_dir, asked, tier, false, 0, &settle);
     if (opts.batch_windows != 0) return .{ .budget = budget, .batch = opts.batch_windows };
     const batch = batchWindows(&dc, budget.bytes, floor, chunk_rows) catch |e| {
         if (e != error.Dsv41CaptureBudgetTooSmall or budget.origin != .ram_default) return e;
@@ -720,9 +725,9 @@ const Capture = struct {
 
 /// One window between layers: its state and one pass per chunk.
 const Window = struct {
-    st: dsv.State,
+    st: dsv_store.State,
     passes: []dsv.Pass,
-    /// Each pass's CED tail (`dsv.cedFork`), run after it: the decoder state and the window's logits are the served
+    /// Each pass's CED tail (`dsv_fwd.cedFork`), run after it: the decoder state and the window's logits are the served
     /// prefill's, while the passes feed the calibration files every row.
     tails: []?dsv.Pass = &.{},
 };
@@ -925,7 +930,7 @@ const Run = struct {
             }
             var at: usize = 0;
             while (at < ids.len) : (at += self.chunk) {
-                try passes.append(a, try dsv.beginPass(m, &w.st, ids[at..@min(ids.len, at + self.chunk)], at, dsv.SPAN));
+                try passes.append(a, try dsv.beginPass(m, &w.st, ids[at..@min(ids.len, at + self.chunk)], at, dsv_w.SPAN));
             }
             w.passes = try passes.toOwnedSlice(a);
             w.tails = try a.alloc(?dsv.Pass, w.passes.len);
@@ -942,7 +947,7 @@ const Run = struct {
                     if (left.* == 0) return error.TestInterrupted;
                     left.* -= 1;
                 };
-                if (m.ced_split != null and li == m.ced_split.?) tail.* = try dsv.cedFork(m, p, .last);
+                if (m.ced_split != null and li == m.ced_split.?) tail.* = try dsv_fwd.cedFork(m, p, .last);
                 try dsv.passLayer(m, p, li);
                 // A tail feeds no calibration file: its rows are the pass's own again.
                 if (tail.*) |*t| {
@@ -1500,7 +1505,7 @@ fn windowMajorLogits(a: std.mem.Allocator, m: *dsv.Model, windows: []const []con
         dsv.resetState(m);
         var at: usize = 0;
         while (at < ids.len) : (at += chunk) {
-            const logits = try dsv.extendSpan(m, ids[at..@min(ids.len, at + chunk)], .last, dsv.SPAN);
+            const logits = try dsv.extendSpan(m, ids[at..@min(ids.len, at + chunk)], .last, dsv_w.SPAN);
             defer _ = mlx.mlx_array_free(logits);
             if (at + chunk >= ids.len) slot.* = try hostBytes(a, m.s, logits);
         }
@@ -1624,7 +1629,7 @@ test "deepseek_v41 layer-major capture equals the window-major forward byte for 
     if (mlx.noGpuBackend()) return error.SkipZigTest;
     const a = testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
-    const src = try dsv.fixtureDir();
+    const src = try dsv_test.fixtureDir();
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try stageTiny(a, io, tmp.dir, src);
@@ -1713,7 +1718,7 @@ test "deepseek_v41 layer-major logits are the generic window-major capture's fix
     if (mlx.noGpuBackend()) return error.SkipZigTest;
     const a = testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
-    const src = try dsv.fixtureDir();
+    const src = try dsv_test.fixtureDir();
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try stageTiny(a, io, tmp.dir, src);
@@ -1756,7 +1761,7 @@ test "deepseek_v41 layer-major capture interrupted inside a batch resumes to the
     if (mlx.noGpuBackend()) return error.SkipZigTest;
     const a = testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
-    const src = try dsv.fixtureDir();
+    const src = try dsv_test.fixtureDir();
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try stageTiny(a, io, tmp.dir, src);
@@ -1832,7 +1837,7 @@ test "deepseek_v41 layer-major capture: flags it takes and refuses, and the batc
 
 test "deepseek_v41 layer-major capture: with no --ssd-budget-gb the capture is still taken (DSV41_TINY)" {
     const io = std.Io.Threaded.global_single_threaded.io();
-    var cfg = try model.parseConfig(io, testing.allocator, try dsv.fixtureDir());
+    var cfg = try model.parseConfig(io, testing.allocator, try dsv_test.fixtureDir());
     defer cfg.deinit(testing.allocator);
     const no_flag = kld.Options{ .command = .capture, .layer_major = true, .no_template = true, .tokens = 1 };
     try testing.expect(try accepts(&cfg, no_flag));
@@ -1841,7 +1846,7 @@ test "deepseek_v41 layer-major capture: with no --ssd-budget-gb the capture is s
 test "deepseek_v41 layer-major capture: with no budget the batch is sized from the RAM default, or refused naming the flag (DSV41_TINY)" {
     const a = testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
-    const dir = try dsv.fixtureDir();
+    const dir = try dsv_test.fixtureDir();
     var cfg = try model.parseConfig(io, a, dir);
     defer cfg.deinit(a);
     const dc = cfg.dsv41.?;
@@ -1851,7 +1856,7 @@ test "deepseek_v41 layer-major capture: with no budget the batch is sized from t
     // A streamed tier: W is what an explicit budget of the default's size buys.
     for ([_]streaming_budget.RamTier{ .gb96, .gb128 }) |tier| {
         var serve_wait: bills_machine.SettleBudget = .{};
-        const serve = model_load.ramDefaultFor(io, a, &cfg, dir, tier, false, 0, &serve_wait);
+        const serve = model_load_streaming.ramDefaultFor(io, a, &cfg, dir, tier, false, 0, &serve_wait);
         const got = try sizeBatch(io, a, &cfg, no_flag, floor, tier);
         try testing.expectEqual(streaming_budget.SsdBudgetOrigin.ram_default, got.budget.origin);
         try testing.expectEqual(serve.bytes, got.budget.bytes);
@@ -1864,7 +1869,7 @@ test "deepseek_v41 layer-major capture: with no budget the batch is sized from t
     // A default that cannot clear the capture's floor buys no window, on a streamed tier and a resident one alike.
     for ([_]streaming_budget.RamTier{ .gb96, .gb192 }) |tier| {
         var granted_wait: bills_machine.SettleBudget = .{};
-        const granted = model_load.ramDefaultFor(io, a, &cfg, dir, tier, false, 0, &granted_wait).bytes;
+        const granted = model_load_streaming.ramDefaultFor(io, a, &cfg, dir, tier, false, 0, &granted_wait).bytes;
         try testing.expectError(error.Dsv41CaptureRamDefaultTooSmall, sizeBatch(io, a, &cfg, no_flag, granted, tier));
         try testing.expectError(error.Dsv41CaptureRamDefaultTooSmall, sizeBatch(io, a, &cfg, no_flag, granted - minBudget(&dc, 0, chunk_rows) + 1, tier));
         try testing.expectEqual(@as(u32, 1), (try sizeBatch(io, a, &cfg, no_flag, granted - minBudget(&dc, 0, chunk_rows), tier)).batch);
@@ -1880,7 +1885,7 @@ test "deepseek_v41 layer-major capture: with no budget the batch is sized from t
 test "deepseek_v41 layer-major capture: an explicit budget sizes the batch as before, whatever the tier (DSV41_TINY)" {
     const a = testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
-    const dir = try dsv.fixtureDir();
+    const dir = try dsv_test.fixtureDir();
     var cfg = try model.parseConfig(io, a, dir);
     defer cfg.deinit(a);
     const dc = cfg.dsv41.?;
@@ -1945,7 +1950,7 @@ test "deepseek_v41 layer-major capture: head rows are the head's input for every
     if (mlx.noGpuBackend()) return error.SkipZigTest;
     const a = testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
-    const src = try dsv.fixtureDir();
+    const src = try dsv_test.fixtureDir();
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try stageTiny(a, io, tmp.dir, src);
@@ -2040,7 +2045,7 @@ test "deepseek_v41 layer-major capture on the composed op chains writes the imat
     if (mlx.noGpuBackend()) return error.SkipZigTest;
     const a = testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
-    const src = try dsv.fixtureDir();
+    const src = try dsv_test.fixtureDir();
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try stageTiny(a, io, tmp.dir, src);
@@ -2082,13 +2087,13 @@ test "deepseek_v41 layer-major capture on the composed op chains writes the imat
 test "deepseek_v41 capture: the floor budget is the least the streamed load's plan accepts (DSV41_TINY)" {
     const a = testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
-    const dir = try dsv.fixtureDir();
+    const dir = try dsv_test.fixtureDir();
     var cfg = try model.parseConfig(io, a, dir);
     defer cfg.deinit(a);
     const floor = try captureFloor(io, a, &cfg, dir);
-    const plan = try model_load.planExpertStreaming(io, a, &cfg, dir, floor, false);
+    const plan = try model_load_streaming.planExpertStreaming(io, a, &cfg, dir, floor, false);
     try testing.expectEqual(@as(u16, 2), plan.cache.slots_per_layer);
-    try testing.expectError(error.SsdBudgetBelowResident, model_load.planExpertStreaming(io, a, &cfg, dir, floor - 1, false));
+    try testing.expectError(error.SsdBudgetBelowResident, model_load_streaming.planExpertStreaming(io, a, &cfg, dir, floor - 1, false));
 }
 
 test "kld: deepseek_v41 refuses by name what its module-owned state cannot honor" {
@@ -2103,7 +2108,7 @@ test "kld: deepseek_v41 refuses by name what its module-owned state cannot honor
 }
 
 test "kld: a deepseek_v41 load with no budget takes the RAM default, and a box outside the tiers is refused by name (DSV41_TINY)" {
-    const dir = try @import("dsv41_model.zig").fixtureDir();
+    const dir = try dsv_test.fixtureDir();
     const io = std.Io.Threaded.global_single_threaded.io();
     var cfg = try model.parseConfig(io, testing.allocator, dir);
     defer cfg.deinit(testing.allocator);
@@ -2118,7 +2123,7 @@ test "kld: a deepseek_v41 teacher captures and compare reads it back (DSV41_TINY
     const io = std.Io.Threaded.global_single_threaded.io();
     const dsv41_model = @import("dsv41_model.zig");
     const dsv41_stream = @import("dsv41_stream.zig");
-    const dir = try dsv41_model.fixtureDir();
+    const dir = try dsv_test.fixtureDir();
     var metal: bool = false;
     mlx.check(mlx.mlx_metal_is_available(&metal)) catch return error.SkipZigTest;
     if (!metal) return error.SkipZigTest;
@@ -2178,7 +2183,7 @@ test "deepseek_v41 layer-major capture runs end to end and resumes on a Sushi Co
     if (mlx.noGpuBackend()) return error.SkipZigTest;
     const a = testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
-    const src = try dsv.fixtureDir();
+    const src = try dsv_test.fixtureDir();
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     try stageTiny(a, io, tmp.dir, src);
@@ -2210,7 +2215,7 @@ test "deepseek_v41 layer-major capture runs end to end and resumes on a Sushi Co
     defer loaded.tok.deinit();
     loaded.weights = try model.loadWeightsForConfig(io, a, root, &loaded.config, false);
     defer loaded.weights.deinit();
-    loaded.xfm = try model_load.initTrunk(io, a, &loaded.config, &loaded.weights);
+    loaded.xfm = try model_load_weights.initTrunk(io, a, &loaded.config, &loaded.weights);
     defer loaded.xfm.deinit();
 
     var quiet: kld.Out = .{ .silent = true };

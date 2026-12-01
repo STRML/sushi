@@ -15,6 +15,7 @@ const Config = cfg_mod.Config;
 const cooler_side = @import("../cooler_side.zig");
 const Mem = @import("../bills_refusal.zig").Mem;
 const dsv41_model = @import("dsv41_model.zig");
+const dsv41_forward = @import("dsv41_forward.zig");
 
 /// The live headroom (`bills.headroomNow`), installed by the server. Unset (tests, `sushi kld`), nothing is ever released.
 pub var headroom_fn: ?*const fn (*const ModelConfig) Headroom = null;
@@ -170,7 +171,7 @@ pub const Lease = struct {
     /// The forward's request; null for one that carries none (the warm, a tool's run).
     request: ?*const dsv41_model.Request = null,
     /// A joined forward's rows.
-    rows: []const dsv41_model.Seg = &.{},
+    rows: []const dsv41_forward.Seg = &.{},
 
     /// Whether this decode-width forward reads released pools back; the lessee's ends its lease.
     fn readsBack(self: Lease) bool {
@@ -1255,7 +1256,7 @@ test "the opt-out flag reaches a DeepSeek load's decode side through the parse a
     const dir = std.mem.span(std.c.getenv("DSV41_TINY") orelse return error.SkipZigTest);
     const a = testing.allocator;
     const io = std.Io.Threaded.global_single_threaded.io();
-    const model_load = @import("../model_load.zig");
+    const model_load_settings = @import("../model_load/settings.zig");
     const model_mod = @import("../model.zig");
     const saved = model_mod.cooler_off;
     defer model_mod.cooler_off = saved;
@@ -1263,7 +1264,7 @@ test "the opt-out flag reaches a DeepSeek load's decode side through the parse a
         model_mod.cooler_off = .empty;
         var cfg = try model_mod.parseConfig(io, a, dir);
         defer cfg.deinit(a);
-        model_load.applyModelSettings(&cfg, .{});
+        model_load_settings.applyModelSettings(&cfg, .{});
         try testing.expect(cooler_side.sideOf(&cfg) == .mlx_in_test);
         cfg.cooler.for_test = true;
         try testing.expect(cooler_side.onEngine(&cfg));
@@ -1273,7 +1274,7 @@ test "the opt-out flag reaches a DeepSeek load's decode side through the parse a
         model_mod.cooler_off.insert(.dsv41);
         var cfg = try model_mod.parseConfig(io, a, dir);
         defer cfg.deinit(a);
-        model_load.applyModelSettings(&cfg, .{ .ds41_cooler = true });
+        model_load_settings.applyModelSettings(&cfg, .{ .ds41_cooler = true });
         cfg.cooler.for_test = true;
         try testing.expect(cooler_side.sideOf(&cfg) == .mlx_by_flag);
     }
@@ -1281,7 +1282,7 @@ test "the opt-out flag reaches a DeepSeek load's decode side through the parse a
         model_mod.cooler_off = .empty;
         var cfg = try model_mod.parseConfig(io, a, dir);
         defer cfg.deinit(a);
-        model_load.applyModelSettings(&cfg, .{ .ds41_cooler = false });
+        model_load_settings.applyModelSettings(&cfg, .{ .ds41_cooler = false });
         try testing.expect(cooler_side.sideOf(&cfg) == .mlx_by_setting);
     }
 }

@@ -156,11 +156,18 @@ A `--model` boot (`server.serve`) serves before its model is loaded:
   `global_scheduler`, `global_registry`, `configured_mtp`, `configured_kv_quant`, the `prefix_cache_*` set, the SSD
   permit, the SSM checkpoint stride and cap, `max_concurrent`, the wired margin, the per-thread refusal slots) lives in
   `src/server_state.zig`. A Zig `var` cannot be re-exported, so a reader names `server_state`, never `server`.
-  `server.zig` keeps `serve`, `handleConnection` and the handlers; `src/http.zig` is the HTTP bind/response/error
-  writer (`resolveBind`, `sendResponse*`, `sendErrorResponse`, `jsonEscape`), `src/http_conn.zig` owns the connection,
-  socket reader/writer, chunked/WS framing, `ROUTE_PATHS`, and `crossOriginRefused`, `src/byte_budget.zig` enforces
-  payload and idle-framing caps (`ByteBudget`), and `src/request_parse.zig` reads a request (model id,
-  seed, cache key, content parts, tool definitions); these run in the host tier.
+  `server.zig` keeps `serve`, `handleConnection`, route dispatch and lifecycle/load handlers; the HTTP/ingress/API
+  cluster obeys a strict acyclic layer DAG locked by lint `server-ingress-layer`: `src/http.zig` holds HTTP bind,
+  error envelopes, HTTP/SSE logging and `jsonEscape`; `src/http_conn.zig` owns `Conn`, `SocketWriter`,
+  `sendResponse*`/`sendErrorResponse`/`sendAnthropic*`/`sendResponsesEvent`, chunked/WS framing, `ROUTE_PATHS`, auth
+  and `crossOriginRefused`; `src/byte_budget.zig` enforces payload and idle-framing caps (`ByteBudget`);
+  `src/request_parse.zig` and `src/request_fields.zig` validate and read requests; `src/request_arm.zig` arms
+  decode-time `ThinkBound`, `CallForce` and `ReasoningProtocol` (`armThinkBound`, `armCallForce`, `loopCloseBound`,
+  `resolveReasoningProtocol`); `src/web_tools.zig` serves `/v1/web-tools`; `src/request_admission.zig` owns
+  `checkAttentionMemory`, `requestBillsMtpHead`, `defaultEnableMtp`, `pickStreamMode` and `batchVerdictFor`; and
+  `src/chat_completions.zig` owns `/v1/chat/completions` and its SSE framing. The MLX-free leaves (`server_state.zig`,
+  `http.zig`, `request_model.zig`, `request_parse.zig`, `request_fields.zig`, `request_arm.zig`, `web_tools.zig`,
+  `byte_budget.zig`) run in the host tier (`zig build test-host`).
 - **Bind**: `http.resolveBind` takes `--port`, else `server.port` of `model-settings.json`, else `127.0.0.1:12345`; `--host` takes an IPv4 literal, `0.0.0.0` or
   `localhost` (= 127.0.0.1; anything else is refused by name, never widened). Before any model loads,
   `ensurePortFree` probes the address with a connect AND a bind, so a listener or a bound-but-silent socket both refuse
@@ -222,7 +229,7 @@ A `--model` boot (`server.serve`) serves before its model is loaded:
   `/v1/load-model` (the app's path) on a 128 GB Mac at default flags.
 - **A reload FREES the CPU state `unloadResident` retains** while the entry is `.loading` (`releaseRetainedCpuState`):
   a reader holding no refcount takes the mutex AND skips them while `.loading`.
-- **Multi-model residency policy is ONE host-tier module (`src/residency_policy.zig`)**: `ModelRegistry` takes one consistent snapshot of active entries (reading each resident ledger once through `Ledger.cedeSnapshot`, so concurrent request activity cannot tear donor ordering or cede math) and delegates eviction planning (`planLoad` via `planEvictionsDetailedLocked` / `planEvictionsLocked`), dry-run pre-load preview (`previewLoadLocked`, zero registry or ledger mutation), refusal bounds (`refusalBounds` via `memCapForRefusalLocked`), donor ranking and two-pass headroom ceding (`rankDonors` / `planDonorCede` via `collectLedgerDonors` and `model_load.cedeDonorsToFit`), and idle sweeps (`scanIdleEvictable` via `idleEvictScanLocked`) to `residency_policy`. A cold load beside a resident Cooler (ledger) model counts its post-cede unseen budget (`post_cede_unseen`), preferring to cede idle donor headroom (first unparked surplus, then parked state) before evicting an LRU resident model, and preferring off-ledger victims over ledger donors when both can be evicted; when a load cannot fit, `planLoad` distinguishes count-cap vs memory-cap refusals directly with pinned active-request blockers. Under a memory cap of 0 the registry plans no memory evictions; a candidate that cannot fit alone is refused with its numbers.
+- **Multi-model residency policy is ONE host-tier module (`src/residency_policy.zig`)**: `ModelRegistry` takes one consistent snapshot of active entries (reading each resident ledger once through `Ledger.cedeSnapshot`, so concurrent request activity cannot tear donor ordering or cede math) and delegates eviction planning (`planLoad` via `planEvictionsDetailedLocked` / `planEvictionsLocked`), dry-run pre-load preview (`previewLoadLocked`, zero registry or ledger mutation), refusal bounds (`refusalBounds` via `memCapForRefusalLocked`), donor ranking and two-pass headroom ceding (`rankDonors` / `planDonorCede` via `collectLedgerDonors` and `model_load/cooler_lifecycle.cedeDonorsToFit`), and idle sweeps (`scanIdleEvictable` via `idleEvictScanLocked`) to `residency_policy`. A cold load beside a resident Cooler (ledger) model counts its post-cede unseen budget (`post_cede_unseen`), preferring to cede idle donor headroom (first unparked surplus, then parked state) before evicting an LRU resident model, and preferring off-ledger victims over ledger donors when both can be evicted; when a load cannot fit, `planLoad` distinguishes count-cap vs memory-cap refusals directly with pinned active-request blockers. Under a memory cap of 0 the registry plans no memory evictions; a candidate that cannot fit alone is refused with its numbers.
 - **An eviction turns the entry `.unloaded` in ONE place, `finalizeEvictionLocked`, under the mutex, after the cache clear
   and the unwire wait.** `unloadResident` frees without the mutex and leaves `state` alone: an `.unloaded` set before the
   wait let a request claim the load, and the finalize then overwrote its `.loading` — a second claim loaded the model again
@@ -283,12 +290,12 @@ A `--model` boot (`server.serve`) serves before its model is loaded:
 - **A `ctx_size` is never above the model's window**: a settings save is refused when the file it leaves would hold a
   `ctx_size` above the window the model has under the resulting `yarn_factor` (removing or lowering `yarn_factor`
   included), naming both numbers; a hand-edited file already in that state fails the load with `[model-settings] ctx_size N
-  is above the W-token window ...` and `ContextSizeAboveWindow` (`model_load.contextWindowRefusal`). An explicit
+  is above the W-token window ...` and `ContextSizeAboveWindow` (`model_load/settings.contextWindowRefusal`). An explicit
   `--ctx-size` outranks the file and is judged the same way, under the `yarn_factor` and `--config-overrides` in force:
   `--ctx-size N is above the W-token window ...` ends a boot load with a non-zero exit before any weight loads, and
   answers an on-demand load with `503 context_size_above_window` carrying the same line. A context within the window but
   above `max_kv_tokens` is `ContextSizeAboveKvTokens` instead: the window is judged on `contextWindow`, never `contextCap`.
-  A launch flag the model's arch cannot act on (`model_load.launchRefusal`) is checked at the same two points and
+  A launch flag the model's arch cannot act on (`model_load/settings.launchRefusal`) is checked at the same two points and
   answers `503 launch_flag_unsupported` (a saved `kv_quant` the arch cannot store: `kv_quant_unsupported`) with the
   flag's line. Only the kv_quant refusal is in `ModelRegistry.refusals` (a hand-edited file decides it, so the next
   load re-reads the file); a flag against an arch is fixed until restart, so it is not a stored retry.
@@ -409,7 +416,7 @@ A `--model` boot (`server.serve`) serves before its model is loaded:
   - `Slot.request`'s type is `sched.NativeRequest` (`arch_state.SlotRequest`, a member per arch that keeps one;
     `sched.initRequest` builds the slot's arch's), and the slot's context points that arch at it through
     `arch_state.ctxForSlot`.
-- `src/model_load.zig`: load orchestration, catalog/streaming I/O wrappers, load bills (`src/streaming_budget.zig` holds the MLX-free host-tier streaming budget parsers, fit checks, RAM-tier defaults, and total-memory solver); `src/slot_admission.zig`: slot and memory admission, batching
+- `src/model_load.zig` and `src/model_load/{settings,streaming,weights,prefix_attach,cooler_lifecycle,warmup}.zig`: top-level load coordinator over a strict 4-tier acyclic DAG (locked by `model-load-leaf-import` lint) covering host-tier launch settings/refusals (`settings.zig`), streaming geometry/RAM-default/cold-load billing (`streaming.zig`), trunk/drafter/vision weight init and closure-compile seam (`weights.zig`), prefix cache attach & disk re-arm (`prefix_attach.zig`), Cooler pipelines/ledger/donor ceding (`cooler_lifecycle.zig`), and served warmup & ubench drivers (`warmup.zig`) (`src/streaming_budget.zig` holds the MLX-free host-tier streaming budget parsers, fit checks, RAM-tier defaults, and total-memory solver); `src/slot_admission.zig`: slot and memory admission, batching
   policy; `src/mtp_tick.zig`: grouped MTP tick; `src/slot_outcome.zig`: slot end, finish outcome, loop-stop reasons;
   `src/vision_queue.zig`: vision encode queue, media deferral.
 - Text slots BATCH-decode on `qwen4_exp` (`configBatchesDecode`); `--max-concurrent` sizes the submit queue. A resident
@@ -718,7 +725,7 @@ A `--model` boot (`server.serve`) serves before its model is loaded:
 - **Media refusals are named**: an undecodable image is a 400 naming `messages[i]`/`input[i]` and the reason
   (`imageRejectReason`), an `input_audio` part a 400 unless the model encodes audio (`RequestMedia.accepts_audio`),
   more than `chat.MAX_REQUEST_IMAGES` (1024) a 400 with both counts, a prompt the media pushes past the context a 400
-  naming the media's tokens, an encode that does not fit a 400 (`towerFitFault`), a failed encode a 500
+  naming the media's tokens, an encode that does not fit a 400 (`request_media.towerFitFault`), a failed encode a 500
   (`MediaFault`); both of the last two are raised after the restore as the slot's `MediaRefused`; never a text-only answer.
   An encode that MLX or the engine refused memory is the 503 a forward gets (`TransientCapExceeded`, or the memory
   503). Every failed encode takes the MLX error it raised (`mlx.settledErrorName`), so the next request starts clean.

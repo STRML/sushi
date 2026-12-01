@@ -9,11 +9,12 @@ const tokenizer_mod = @import("tokenizer.zig");
 const model_handle = @import("model_handle.zig");
 const trunk = @import("trunk.zig");
 const expert_plan = @import("expert_plan.zig");
-const model_load = @import("model_load.zig");
+const load_settings = @import("model_load/settings.zig");
+const load_streaming = @import("model_load/streaming.zig");
+const load_weights = @import("model_load/weights.zig");
 const streaming_budget = @import("streaming_budget.zig");
 const bills_machine = @import("bills_machine.zig");
 const model_settings_mod = @import("model_settings.zig");
-const server_mod = @import("server.zig");
 const arch_flags = @import("arch/flags.zig");
 const server_state = @import("server_state.zig");
 const hidden_capture = @import("hidden_capture.zig");
@@ -203,7 +204,7 @@ pub fn parseArgs(args: []const []const u8) ArgError!Options {
                 .ssd_prefetch => o.ssd_prefetch = model_mod.parseSsdPrefetch(v) orelse return error.BadFlagValue,
                 .expert_pick_tolerance => o.pick_tolerance = expert_plan.parsePickTolerance(v) catch return error.BadFlagValue,
                 .expert_cache_bias => o.cache_bias = expert_plan.parseCacheBias(v) catch return error.BadFlagValue,
-                .wired_margin_gib => o.wired_margin_bytes = server_mod.parseWiredMarginGib(v) catch return error.BadFlagValue,
+                .wired_margin_gib => o.wired_margin_bytes = bills_machine.parseWiredMarginGib(v) catch return error.BadFlagValue,
                 .batch_windows => o.batch_windows = std.fmt.parseInt(u32, v, 10) catch return error.BadFlagValue,
                 .imatrix_windows => o.imatrix_windows = std.fmt.parseInt(u32, v, 10) catch return error.BadFlagValue,
                 .pause_file => o.pause_file = v,
@@ -344,9 +345,9 @@ pub fn loadModel(io: std.Io, allocator: std.mem.Allocator, opts: Options) !*Load
         log.err("{s}\n", .{why});
         return error.LaunchFlagUnsupported;
     }
-    model_load.applyModelSettings(&self.config, model_settings_mod.overrideFor(allocator, io, opts.model_dir));
+    load_settings.applyModelSettings(&self.config, model_settings_mod.overrideFor(allocator, io, opts.model_dir));
     var launch_buf: [384]u8 = undefined;
-    if (model_load.launchRefusalFor(&launch_buf, &self.config, if (opts.kv_quant_given) opts.kv_quant_config else null, opts.ctx_size, .offline)) |r| {
+    if (load_settings.launchRefusalFor(&launch_buf, &self.config, if (opts.kv_quant_given) opts.kv_quant_config else null, opts.ctx_size, trunk.Trunk.mtp_head_kv_quant_flag, .offline)) |r| {
         log.err("{s}\n", .{r.line});
         return r.err;
     }
@@ -360,13 +361,13 @@ pub fn loadModel(io: std.Io, allocator: std.mem.Allocator, opts: Options) !*Load
         null,
         null,
     );
-    var cat_scope: model_load.LoadCatalogScope = .{};
+    var cat_scope: load_settings.LoadCatalogScope = .{};
     cat_scope.enter(io, allocator, opts.model_dir, &self.config, null);
     defer cat_scope.deinit();
 
     if (checked_budget.streamed) {
         var settle: bills_machine.SettleBudget = .{};
-        const rs = try model_load.resolveStreamingBudgetPlan(io, allocator, .{
+        const rs = try load_streaming.resolveStreamingBudgetPlan(io, allocator, .{
             .profile = .kld,
             .model_dir = opts.model_dir,
             .config = &self.config,
@@ -394,7 +395,7 @@ pub fn loadModel(io: std.Io, allocator: std.mem.Allocator, opts: Options) !*Load
     self.chat_config = try chat_mod.loadChatConfig(io, allocator, opts.model_dir, self.config.model_type);
     errdefer self.chat_config.deinit();
 
-    try model_load.loadTrunkCore(io, allocator, .{
+    try load_weights.loadTrunkCore(io, allocator, .{
         .profile = .kld,
         .model_dir = opts.model_dir,
         .config = &self.config,
@@ -406,7 +407,7 @@ pub fn loadModel(io: std.Io, allocator: std.mem.Allocator, opts: Options) !*Load
         self.xfm.deinit();
         self.weights.deinit();
     }
-    try model_load.applyRuntimeSetup(.{
+    try load_weights.applyRuntimeSetup(.{
         .profile = .kld,
         .config = &self.config,
         .xfm = &self.xfm,
@@ -1227,8 +1228,8 @@ test "kld: a streamed load with no flag and no setting takes serve's RAM default
     for (std.enums.values(streaming_budget.RamTier)) |tier| {
         var serve_wait: bills_machine.SettleBudget = .{};
         var got_wait: bills_machine.SettleBudget = .{};
-        const serve = model_load.ramDefaultFor(io, testing.allocator, &cfg, fixture, tier, false, 0, &serve_wait);
-        const got = try model_load.withRamDefault(io, testing.allocator, &cfg, fixture, none, tier, false, 0, &got_wait);
+        const serve = load_streaming.ramDefaultFor(io, testing.allocator, &cfg, fixture, tier, false, 0, &serve_wait);
+        const got = try load_streaming.withRamDefault(io, testing.allocator, &cfg, fixture, none, tier, false, 0, &got_wait);
         try testing.expectEqual(streaming_budget.SsdBudgetOrigin.ram_default, got.origin);
         try testing.expectEqual(serve.bytes, got.bytes);
         try testing.expectEqual(serve.wired_limit_mb, got.wired_limit_mb);
@@ -1236,7 +1237,7 @@ test "kld: a streamed load with no flag and no setting takes serve's RAM default
         if (tier != .gb96 and tier != .gb128) try testing.expect(serve.resident or serve.bound_by.len > 0);
     }
     var none_wait: bills_machine.SettleBudget = .{};
-    try testing.expectError(error.ExpertStreamingRequired, model_load.withRamDefault(io, testing.allocator, &cfg, fixture, none, null, false, 0, &none_wait));
+    try testing.expectError(error.ExpertStreamingRequired, load_streaming.withRamDefault(io, testing.allocator, &cfg, fixture, none, null, false, 0, &none_wait));
 }
 
 test {

@@ -70,13 +70,13 @@ fn checkpointsTakenAndBilled(ld: *Load, dir: []const u8, ids: []const u32, launc
     }
     // The stride `main` hands the load; no SSD tier is attached here, so a launch with one is out of this cell.
     std.debug.assert(launch.disk == 0);
-    @import("model_load.zig").attachPrefixCache(a, io, entry, .{
+    @import("model_load/prefix_attach.zig").attachPrefixCache(a, io, entry, .{
         .capacity = launch.capacity,
         .ram_enabled = launch.ram,
         .mem_bytes = if (launch.ram) 1 << 30 else 0,
         .mem_resolver = null,
         .disk_resolver = null,
-        .ssm_checkpoint_stride = @import("server.zig").effectiveSsmCheckpointStride(server_state.ssm_checkpoint_stride, launch.capacity, launch.ram, launch.disk),
+        .ssm_checkpoint_stride = @import("bills.zig").effectiveSsmCheckpointStride(server_state.ssm_checkpoint_stride, launch.capacity, launch.ram, launch.disk),
         .ssm_checkpoint_max = server_state.ssm_checkpoint_max,
     }, launch.disk, .load);
 

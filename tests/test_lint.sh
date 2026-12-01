@@ -728,10 +728,11 @@ expect_green "a maker made or put, an MLX-only arch, and a test"
 # rule closure-compile-seam
 tree
 printf '%s\n' 'const arch_state = @import("arch_state.zig");' 'fn load(x: *T) void {' '    x.compileMoeRouting();' '    arch_state.compile(x, .gates);' '}' > "$TMP/t/src/p.zig"
-expect_red "a loader compiling its own closures" "src/p.zig:3:7 \[closure-compile-seam\] load: 'compileMoeRouting' compiled outside model_load.compileClosures"
+expect_red "a loader compiling its own closures" "src/p.zig:3:7 \[closure-compile-seam\] load: 'compileMoeRouting' compiled outside model_load/weights.compileClosures"
 
 tree
-printf '%s\n' 'const arch_state = @import("arch_state.zig");' 'pub fn compileClosures(x: *T) void {' '    x.compileMoeRouting();' '    arch_state.compile(x, .all);' '}' > "$TMP/t/src/model_load.zig"
+mkdir -p "$TMP/t/src/model_load"
+printf '%s\n' 'const arch_state = @import("../arch/arch_state.zig");' 'pub fn compileClosures(x: *T) void {' '    x.compileMoeRouting();' '    arch_state.compile(x, .all);' '}' > "$TMP/t/src/model_load/weights.zig"
 printf '%s\n' 'fn f(x: *T) void {' '    x.compile();' '}' 'test "t" {' '    x.compileMoeRouting();' '}' > "$TMP/t/src/p.zig"
 printf '%s\n' 'fn g(x: *T) void {' '    x.compileGelu();' '}' > "$TMP/t/src/p_test.zig"
 expect_green "the seam itself, another compile, a test, and a test file"
@@ -1601,6 +1602,218 @@ printf '%s\n' 'const p = @import("bills_policy.zig");' 'const x = @import("bills
 printf '%s\n' 'const m = @import("bills_machine.zig");' 'const r = @import("bills_refusal.zig");' 'const p = @import("bills_policy.zig");' 'const l = @import("bills_ledger.zig");' 'const x = @import("bills_mlx.zig");' 'const f = @import("bills_fixtures_test.zig");' 'pub fn ok() void { _ = m; _ = r; _ = p; _ = l; _ = x; _ = f; }' > "$TMP/t/src/streaming_budget.zig"
 printf '%s\n' 'const m = @import("bills_machine.zig");' 'const r = @import("bills_refusal.zig");' 'const p = @import("bills_policy.zig");' 'const l = @import("bills_ledger.zig");' 'const x = @import("bills_mlx.zig");' 'pub fn ok() void { _ = m; _ = r; _ = p; _ = l; _ = x; }' > "$TMP/t/src/bills.zig"
 expect_green "valid strict acyclic bills DAG across all 7 leaf ranks and top-level bills.zig"
+
+# rule model-load-leaf-import
+tree
+mkdir -p "$TMP/t/src/model_load"
+printf '%s\n' 'const ml = @import("../model_load.zig");' 'pub fn f() void { _ = ml; }' > "$TMP/t/src/model_load/weights.zig"
+expect_red "model_load leaf upward import of ../model_load.zig" 'src/model_load/weights.zig:1:12 \[model-load-leaf-import\] -: forbidden leaf @import("../model_load.zig")'
+
+tree
+mkdir -p "$TMP/t/src/model_load"
+printf '%s\n' 'const srv = @import("../server.zig");' 'pub fn f() void { _ = srv; }' > "$TMP/t/src/model_load/warmup.zig"
+expect_red "model_load leaf import of ../server.zig" 'src/model_load/warmup.zig:1:13 \[model-load-leaf-import\] -: forbidden leaf @import("../server.zig")'
+
+tree
+mkdir -p "$TMP/t/src/model_load"
+printf '%s\n' 'const sch = @import("../scheduler.zig");' 'pub fn f() void { _ = sch; }' > "$TMP/t/src/model_load/prefix_attach.zig"
+expect_red "model_load leaf import of ../scheduler.zig" 'src/model_load/prefix_attach.zig:1:13 \[model-load-leaf-import\] -: forbidden leaf @import("../scheduler.zig")'
+
+tree
+mkdir -p "$TMP/t/src/model_load"
+printf '%s\n' 'const m = @import("../myarch/myarch_load.zig");' 'pub fn f() void { _ = m; }' > "$TMP/t/src/model_load/streaming.zig"
+expect_red "model_load leaf import of concrete arch folder" 'src/model_load/streaming.zig:1:11 \[model-load-leaf-import\] -: forbidden leaf @import("../myarch/myarch_load.zig")'
+
+tree
+mkdir -p "$TMP/t/src/model_load"
+printf '%s\n' 'const mlx = @import("../mlx.zig");' 'pub fn f() void { _ = mlx; }' > "$TMP/t/src/model_load/settings.zig"
+expect_red "host-tier model_load/settings.zig import of ../mlx.zig" 'src/model_load/settings.zig:1:13 \[model-load-leaf-import\] -: forbidden leaf @import("../mlx.zig")'
+
+tree
+mkdir -p "$TMP/t/src/model_load"
+printf '%s\n' 'const w = @import("weights.zig");' 'pub fn f() void { _ = w; }' > "$TMP/t/src/model_load/settings.zig"
+expect_red "host-tier model_load/settings.zig import of sibling weights.zig" 'src/model_load/settings.zig:1:11 \[model-load-leaf-import\] -: forbidden leaf @import("weights.zig")'
+
+tree
+mkdir -p "$TMP/t/src/model_load"
+printf '%s\n' 'const c = @import("cooler_lifecycle.zig");' 'pub fn f() void { _ = c; }' > "$TMP/t/src/model_load/weights.zig"
+expect_red "Tier-1 model_load/weights.zig upward import of cooler_lifecycle.zig" 'src/model_load/weights.zig:1:11 \[model-load-leaf-import\] -: forbidden leaf @import("cooler_lifecycle.zig")'
+
+tree
+mkdir -p "$TMP/t/src/model_load"
+printf '%s\n' 'const w = @import("weights.zig");' 'pub fn f() void { _ = w; }' > "$TMP/t/src/model_load/streaming.zig"
+expect_red "Tier-1 model_load/streaming.zig horizontal import of weights.zig" 'src/model_load/streaming.zig:1:11 \[model-load-leaf-import\] -: forbidden leaf @import("weights.zig")'
+
+tree
+mkdir -p "$TMP/t/src/model_load"
+printf '%s\n' 'const warm = @import("warmup.zig");' 'pub fn f() void { _ = warm; }' > "$TMP/t/src/model_load/cooler_lifecycle.zig"
+expect_red "Tier-2 model_load/cooler_lifecycle.zig upward import of warmup.zig" 'src/model_load/cooler_lifecycle.zig:1:14 \[model-load-leaf-import\] -: forbidden leaf @import("warmup.zig")'
+
+tree
+mkdir -p "$TMP/t/src/model_load"
+printf '%s\n' 'const s = @import("streaming.zig");' 'pub fn f() void { _ = s; }' > "$TMP/t/src/model_load/warmup.zig"
+expect_red "Tier-3 model_load/warmup.zig import of streaming.zig" 'src/model_load/warmup.zig:1:11 \[model-load-leaf-import\] -: forbidden leaf @import("streaming.zig")'
+
+tree
+mkdir -p "$TMP/t/src/model_load" "$TMP/t/src/other"
+printf '%s\n' 'const std = @import("std");' 'const bills = @import("../bills.zig");' 'pub fn ok() void { _ = std; _ = bills; }' > "$TMP/t/src/model_load/settings.zig"
+printf '%s\n' 'const s = @import("settings.zig");' 'pub fn ok() void { _ = s; }' > "$TMP/t/src/model_load/weights.zig"
+printf '%s\n' 'const s = @import("settings.zig");' 'const w = @import("weights.zig");' 'pub fn ok() void { _ = s; _ = w; }' > "$TMP/t/src/model_load/cooler_lifecycle.zig"
+printf '%s\n' 'const s = @import("settings.zig");' 'const w = @import("weights.zig");' 'const c = @import("cooler_lifecycle.zig");' 'pub fn ok() void { _ = s; _ = w; _ = c; }' > "$TMP/t/src/model_load/warmup.zig"
+printf '%s\n' 'const ml = @import("../model_load.zig");' 'pub fn ok() void { _ = ml; }' > "$TMP/t/src/other/caller.zig"
+expect_green "model_load DAG downward imports and non-leaf model_load import"
+
+# rule server-ingress-layer
+tree
+printf '%s\n' 'const s = @import("server.zig");' 'pub fn f() void { _ = s; }' > "$TMP/t/src/http_conn.zig"
+expect_red "http_conn upward import of server.zig" 'src/http_conn.zig:1:11 \[server-ingress-layer\] -: layer violation @import("server.zig"): rank 2 cannot import rank 9'
+
+tree
+printf '%s\n' 'const a = @import("anthropic.zig");' 'pub fn f() void { _ = a; }' > "$TMP/t/src/generation_stream.zig"
+expect_red "generation_stream upward import of anthropic.zig" 'src/generation_stream.zig:1:11 \[server-ingress-layer\] -: layer violation @import("anthropic.zig"): rank 6 cannot import rank 8'
+
+tree
+printf '%s\n' 'const s = @import("server.zig");' 'pub fn f() void { _ = s; }' > "$TMP/t/src/responses_api.zig"
+expect_red "responses_api upward import of server.zig" 'src/responses_api.zig:1:11 \[server-ingress-layer\] -: layer violation @import("server.zig"): rank 8 cannot import rank 9'
+
+tree
+printf '%s\n' 'const r = @import("responses_api.zig");' 'pub fn f() void { _ = r; }' > "$TMP/t/src/anthropic.zig"
+expect_red "anthropic peer import of responses_api.zig" 'src/anthropic.zig:1:11 \[server-ingress-layer\] -: layer violation @import("responses_api.zig"): rank 8 cannot import rank 8'
+
+tree
+printf '%s\n' 'const m = @import("request_media.zig");' 'pub fn f() void { _ = m; }' > "$TMP/t/src/request_policy.zig"
+expect_red "request_policy peer import of request_media.zig" 'src/request_policy.zig:1:11 \[server-ingress-layer\] -: layer violation @import("request_media.zig"): rank 5 cannot import rank 5'
+
+tree
+printf '%s\n' 'test "root" {' '    _ = @import("http.zig");' '}' > "$TMP/t/src/tests.zig"
+printf '%s\n' 'test "bad" {' '    _ = @import("http_conn.zig");' '}' > "$TMP/t/src/http.zig"
+expect_red "http test upward import of http_conn.zig" 'src/http.zig:2:9 \[server-ingress-layer\] bad: layer violation @import("http_conn.zig"): rank 1 cannot import rank 2'
+
+tree
+printf '%s\n' 'const mlx = @import("mlx.zig");' 'pub fn f() void { _ = mlx; }' > "$TMP/t/src/request_arm.zig"
+expect_red "request_arm host-leaf MLX import" 'src/request_arm.zig:1:13 \[server-ingress-layer\] -: forbidden runtime @import("mlx.zig"): host-tier leaf src/request_arm.zig must stay MLX/engine-free'
+
+tree
+printf '%s\n' 'const sched = @import("scheduler.zig");' 'pub fn f() void { _ = sched; }' > "$TMP/t/src/web_tools.zig"
+expect_red "web_tools host-leaf scheduler import" 'src/web_tools.zig:1:15 \[server-ingress-layer\] -: forbidden runtime @import("scheduler.zig"): host-tier leaf src/web_tools.zig must stay MLX/engine-free'
+
+tree
+printf '%s\n' 'const gm = @import("gpu_mem.zig");' 'pub fn f() void { _ = gm; }' > "$TMP/t/src/http.zig"
+expect_red "http host-leaf gpu_mem import" 'src/http.zig:1:12 \[server-ingress-layer\] -: forbidden runtime @import("gpu_mem.zig"): host-tier leaf src/http.zig must stay MLX/engine-free'
+
+tree
+printf '%s\n' 'pub fn ok() void {}' > "$TMP/t/src/server_state.zig"
+printf '%s\n' 'const ss = @import("server_state.zig");' 'pub fn ok() void { _ = ss; }' > "$TMP/t/src/http.zig"
+printf '%s\n' 'const h = @import("http.zig");' 'pub fn ok() void { _ = h; }' > "$TMP/t/src/http_conn.zig"
+printf '%s\n' 'const h = @import("http.zig");' 'pub fn ok() void { _ = h; }' > "$TMP/t/src/request_arm.zig"
+printf '%s\n' 'const hc = @import("http_conn.zig");' 'const ss = @import("server_state.zig");' 'pub fn ok() void { _ = hc; _ = ss; }' > "$TMP/t/src/web_tools.zig"
+printf '%s\n' 'const ra = @import("request_arm.zig");' 'const hc = @import("http_conn.zig");' 'pub fn ok() void { _ = ra; _ = hc; }' > "$TMP/t/src/request_admission.zig"
+printf '%s\n' 'const ra = @import("request_admission.zig");' 'pub fn ok() void { _ = ra; }' > "$TMP/t/src/generation_stream.zig"
+printf '%s\n' 'const gs = @import("generation_stream.zig");' 'const ra = @import("request_admission.zig");' 'pub fn ok() void { _ = gs; _ = ra; }' > "$TMP/t/src/chat_completions.zig"
+printf '%s\n' 'const cc = @import("chat_completions.zig");' 'const wt = @import("web_tools.zig");' 'pub fn ok() void { _ = cc; _ = wt; }' > "$TMP/t/src/server.zig"
+expect_green "valid acyclic server-ingress-layer DAG imports"
+
+# rule arch-model-leaf-import
+tree
+mkdir -p "$TMP/t/src/dsv41"
+printf '%s\n' 'const m = @import("dsv41_model.zig");' 'pub fn f() void { _ = m; }' > "$TMP/t/src/dsv41/dsv41_weights.zig"
+expect_red "dsv41_weights Tier-0 upward import of dsv41_model.zig" 'src/dsv41/dsv41_weights.zig:1:11 \[arch-model-leaf-import\] -: forbidden leaf @import("dsv41_model.zig")'
+
+tree
+mkdir -p "$TMP/t/src/dsv41"
+printf '%s\n' 'const moe = @import("dsv41_moe.zig");' 'pub fn f() void { _ = moe; }' > "$TMP/t/src/dsv41/dsv41_mla.zig"
+expect_red "dsv41_mla Tier-1 peer import of dsv41_moe.zig" 'src/dsv41/dsv41_mla.zig:1:13 \[arch-model-leaf-import\] -: forbidden leaf @import("dsv41_moe.zig")'
+
+tree
+mkdir -p "$TMP/t/src/dsv41"
+printf '%s\n' 'const mla = @import("dsv41_mla.zig");' 'pub fn f() void { _ = mla; }' > "$TMP/t/src/dsv41/dsv41_moe.zig"
+expect_red "dsv41_moe Tier-1 peer import of dsv41_mla.zig" 'src/dsv41/dsv41_moe.zig:1:13 \[arch-model-leaf-import\] -: forbidden leaf @import("dsv41_mla.zig")'
+
+tree
+mkdir -p "$TMP/t/src/dsv41"
+printf '%s\n' 'const f = @import("dsv41_forward.zig");' 'const b = @import("dsv41_borrow.zig");' 'pub fn ok() void { _ = f; _ = b; }' > "$TMP/t/src/dsv41/dsv41_model.zig"
+expect_red "dsv41_model Tier-2 upward import of dsv41_forward.zig" 'src/dsv41/dsv41_model.zig:1:11 \[arch-model-leaf-import\] -: forbidden leaf @import("dsv41_forward.zig")'
+expect_red "dsv41_model Tier-2 cycle import of dsv41_borrow.zig" 'src/dsv41/dsv41_model.zig:2:11 \[arch-model-leaf-import\] -: forbidden leaf @import("dsv41_borrow.zig")'
+
+tree
+mkdir -p "$TMP/t/src/dsv41"
+printf '%s\n' 'const s = @import("dsv41_snapshot.zig");' 'const w = @import("dsv41_warm.zig");' 'pub fn ok() void { _ = s; _ = w; }' > "$TMP/t/src/dsv41/dsv41_forward.zig"
+expect_red "dsv41_forward Tier-3a peer import of dsv41_snapshot.zig" 'src/dsv41/dsv41_forward.zig:1:11 \[arch-model-leaf-import\] -: forbidden leaf @import("dsv41_snapshot.zig")'
+expect_red "dsv41_forward Tier-3a upward import of dsv41_warm.zig" 'src/dsv41/dsv41_forward.zig:2:11 \[arch-model-leaf-import\] -: forbidden leaf @import("dsv41_warm.zig")'
+
+tree
+mkdir -p "$TMP/t/src/dsv41"
+printf '%s\n' 'const f = @import("dsv41_forward.zig");' 'pub fn ok() void { _ = f; }' > "$TMP/t/src/dsv41/dsv41_snapshot.zig"
+expect_red "dsv41_snapshot Tier-3a peer import of dsv41_forward.zig" 'src/dsv41/dsv41_snapshot.zig:1:11 \[arch-model-leaf-import\] -: forbidden leaf @import("dsv41_forward.zig")'
+
+tree
+mkdir -p "$TMP/t/src/dsv41"
+printf '%s\n' 'pub fn ok() void {' '    const w = @import("./dsv41_warm.zig");' '    _ = w;' '}' > "$TMP/t/src/dsv41/dsv41_plan.zig"
+expect_red "dsv41_plan upward import of dsv41_warm.zig" 'src/dsv41/dsv41_plan.zig:2:15 \[arch-model-leaf-import\] ok: forbidden leaf @import("./dsv41_warm.zig")'
+
+tree
+mkdir -p "$TMP/t/src/hy4flash"
+printf '%s\n' 'const kv = @import("hy4_kv.zig");' 'pub fn ok() void { _ = kv; }' > "$TMP/t/src/hy4flash/hy4_weights.zig"
+expect_red "hy4_weights Tier-0 upward import of hy4_kv.zig" 'src/hy4flash/hy4_weights.zig:1:12 \[arch-model-leaf-import\] -: forbidden leaf @import("hy4_kv.zig")'
+
+tree
+mkdir -p "$TMP/t/src/hy4flash"
+printf '%s\n' 'const moe = @import("hy4_moe.zig");' 'pub fn ok() void { _ = moe; }' > "$TMP/t/src/hy4flash/hy4_kv.zig"
+expect_red "hy4_kv Tier-1 peer import of hy4_moe.zig" 'src/hy4flash/hy4_kv.zig:1:13 \[arch-model-leaf-import\] -: forbidden leaf @import("hy4_moe.zig")'
+
+tree
+mkdir -p "$TMP/t/src/hy4flash"
+printf '%s\n' 'const kv = @import("hy4_kv.zig");' 'pub fn ok() void { _ = kv; }' > "$TMP/t/src/hy4flash/hy4_moe.zig"
+expect_red "hy4_moe Tier-1 peer import of hy4_kv.zig" 'src/hy4flash/hy4_moe.zig:1:12 \[arch-model-leaf-import\] -: forbidden leaf @import("hy4_kv.zig")'
+
+tree
+mkdir -p "$TMP/t/src/hy4flash"
+printf '%s\n' 'const j = @import("hy4_joined.zig");' 'const d = @import("hy4_dfly.zig");' 'const p = @import("hy4_prefix.zig");' 'pub fn ok() void { _ = j; _ = d; _ = p; }' > "$TMP/t/src/hy4flash/hy4_model.zig"
+expect_red "hy4_model Tier-2 upward import of hy4_joined.zig" 'src/hy4flash/hy4_model.zig:1:11 \[arch-model-leaf-import\] -: forbidden leaf @import("hy4_joined.zig")'
+expect_red "hy4_model Tier-2 cycle import of hy4_dfly.zig" 'src/hy4flash/hy4_model.zig:2:11 \[arch-model-leaf-import\] -: forbidden leaf @import("hy4_dfly.zig")'
+expect_red "hy4_model Tier-2 cycle import of hy4_prefix.zig" 'src/hy4flash/hy4_model.zig:3:11 \[arch-model-leaf-import\] -: forbidden leaf @import("hy4_prefix.zig")'
+
+tree
+mkdir -p "$TMP/t/src/hy4flash"
+printf '%s\n' 'const w = @import("hy4_warm.zig");' 'const p = @import("hy4_plan.zig");' 'pub fn ok() void { _ = w; _ = p; }' > "$TMP/t/src/hy4flash/hy4_joined.zig"
+expect_red "hy4_joined Tier-3a upward import of hy4_warm.zig" 'src/hy4flash/hy4_joined.zig:1:11 \[arch-model-leaf-import\] -: forbidden leaf @import("hy4_warm.zig")'
+expect_red "hy4_joined Tier-3a upward import of hy4_plan.zig" 'src/hy4flash/hy4_joined.zig:2:11 \[arch-model-leaf-import\] -: forbidden leaf @import("hy4_plan.zig")'
+
+tree
+mkdir -p "$TMP/t/src/hy4flash"
+printf '%s\n' 'const w = @import("hy4_warm.zig");' 'pub fn ok() void { _ = w; }' > "$TMP/t/src/hy4flash/hy4_plan.zig"
+expect_red "hy4_plan upward import of hy4_warm.zig" 'src/hy4flash/hy4_plan.zig:1:11 \[arch-model-leaf-import\] -: forbidden leaf @import("hy4_warm.zig")'
+
+tree
+mkdir -p "$TMP/t/src/dsv41" "$TMP/t/src/hy4flash"
+printf '%s\n' 'const h = @import("../hy4flash/hy4_model.zig");' 'pub fn ok() void { _ = h; }' > "$TMP/t/src/dsv41/dsv41_sched.zig"
+printf '%s\n' 'const d = @import("../dsv41/dsv41_model.zig");' 'pub fn ok() void { _ = d; }' > "$TMP/t/src/hy4flash/hy4_sched.zig"
+expect_red "cross-arch dsv41 importing hy4flash" 'src/dsv41/dsv41_sched.zig:1:11 \[arch-model-leaf-import\] -: forbidden leaf @import("../hy4flash/hy4_model.zig")'
+expect_red "cross-arch hy4flash importing dsv41" 'src/hy4flash/hy4_sched.zig:1:11 \[arch-model-leaf-import\] -: forbidden leaf @import("../dsv41/dsv41_model.zig")'
+
+tree
+mkdir -p "$TMP/t/src/dsv41" "$TMP/t/src/hy4flash"
+printf '%s\n' 'const srv = @import("../server.zig");' 'pub fn ok() void { _ = srv; }' > "$TMP/t/src/dsv41/dsv41_weights.zig"
+printf '%s\n' 'const sch = @import("../scheduler.zig");' 'pub fn ok() void { _ = sch; }' > "$TMP/t/src/hy4flash/hy4_model.zig"
+expect_red "dsv41_weights importing server.zig" 'src/dsv41/dsv41_weights.zig:1:13 \[arch-model-leaf-import\] -: forbidden leaf @import("../server.zig")'
+expect_red "hy4_model importing scheduler.zig" 'src/hy4flash/hy4_model.zig:1:13 \[arch-model-leaf-import\] -: forbidden leaf @import("../scheduler.zig")'
+
+tree
+mkdir -p "$TMP/t/src/dsv41" "$TMP/t/src/hy4flash"
+printf '%s\n' 'const cfg = @import("dsv41_config.zig");' 'pub fn ok() void { _ = cfg; }' > "$TMP/t/src/dsv41/dsv41_weights.zig"
+printf '%s\n' 'const w = @import("dsv41_weights.zig");' 'pub fn ok() void { _ = w; }' > "$TMP/t/src/dsv41/dsv41_mla.zig"
+printf '%s\n' 'const w = @import("dsv41_weights.zig");' 'pub fn ok() void { _ = w; }' > "$TMP/t/src/dsv41/dsv41_moe.zig"
+printf '%s\n' 'const w = @import("dsv41_weights.zig");' 'const a = @import("dsv41_mla.zig");' 'const m = @import("dsv41_moe.zig");' 'const p = @import("dsv41_plan.zig");' 'pub fn ok() void { _ = w; _ = a; _ = m; _ = p; }' > "$TMP/t/src/dsv41/dsv41_model.zig"
+printf '%s\n' 'const m = @import("dsv41_model.zig");' 'const a = @import("dsv41_mla.zig");' 'const e = @import("dsv41_moe.zig");' 'pub fn ok() void { _ = m; _ = a; _ = e; }' > "$TMP/t/src/dsv41/dsv41_forward.zig"
+printf '%s\n' 'const m = @import("dsv41_model.zig");' 'const e = @import("dsv41_moe.zig");' 'pub fn ok() void { _ = m; _ = e; }' > "$TMP/t/src/dsv41/dsv41_snapshot.zig"
+printf '%s\n' 'const m = @import("dsv41_model.zig");' 'const f = @import("dsv41_forward.zig");' 'const s = @import("dsv41_snapshot.zig");' 'const b = @import("dsv41_borrow.zig");' 'const p = @import("dsv41_plan.zig");' 'pub fn ok() void { _ = m; _ = f; _ = s; _ = b; _ = p; }' > "$TMP/t/src/dsv41/dsv41_warm.zig"
+printf '%s\n' 'const cfg = @import("hy4_config.zig");' 'pub fn ok() void { _ = cfg; }' > "$TMP/t/src/hy4flash/hy4_weights.zig"
+printf '%s\n' 'const w = @import("hy4_weights.zig");' 'pub fn ok() void { _ = w; }' > "$TMP/t/src/hy4flash/hy4_kv.zig"
+printf '%s\n' 'const w = @import("hy4_weights.zig");' 'pub fn ok() void { _ = w; }' > "$TMP/t/src/hy4flash/hy4_moe.zig"
+printf '%s\n' 'const w = @import("hy4_weights.zig");' 'const k = @import("hy4_kv.zig");' 'const e = @import("hy4_moe.zig");' 'const p = @import("hy4_plan.zig");' 'pub fn ok() void { _ = w; _ = k; _ = e; _ = p; }' > "$TMP/t/src/hy4flash/hy4_model.zig"
+printf '%s\n' 'const m = @import("hy4_model.zig");' 'const k = @import("hy4_kv.zig");' 'const e = @import("hy4_moe.zig");' 'pub fn ok() void { _ = m; _ = k; _ = e; }' > "$TMP/t/src/hy4flash/hy4_joined.zig"
+printf '%s\n' 'const m = @import("hy4_model.zig");' 'const j = @import("hy4_joined.zig");' 'const p = @import("hy4_plan.zig");' 'const d = @import("hy4_dfly.zig");' 'pub fn ok() void { _ = m; _ = j; _ = p; _ = d; }' > "$TMP/t/src/hy4flash/hy4_warm.zig"
+expect_green "valid strict acyclic dsv41 and hy4flash model split DAG imports"
 
 # the allowlist
 tree
