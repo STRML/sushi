@@ -51,6 +51,30 @@ pub inline fn f32ToBf16(v: f32) u16 {
     return @truncate((u +% bias) >> 16);
 }
 
+/// FEAT_BF16 (M2 and later) runs the shim's armv8.6 sums; an M1 raises SIGILL on them, so it sums in f32 here.
+var bf16_hw = std.atomic.Value(u8).init(0);
+
+fn cpuHasBf16() bool {
+    switch (bf16_hw.load(.monotonic)) {
+        1 => return false,
+        2 => return true,
+        else => {},
+    }
+    var v: i32 = 0;
+    var len: usize = @sizeOf(i32);
+    const has = std.c.sysctlbyname("hw.optional.arm.FEAT_BF16", &v, &len, null, 0) == 0 and v == 1;
+    bf16_hw.store(if (has) 2 else 1, .monotonic);
+    return has;
+}
+
+fn bf16SumScalar(s: [*]const u16, d: [*]u16, n: usize) void {
+    for (0..n) |i| d[i] = f32ToBf16(bf16ToF32(d[i]) + bf16ToF32(s[i]));
+}
+
+fn bf16Sum2Scalar(a: [*]const u16, b: [*]const u16, d: [*]u16, n: usize) void {
+    for (0..n) |i| d[i] = f32ToBf16(bf16ToF32(a[i]) + bf16ToF32(b[i]));
+}
+
 pub fn reduceCopySlice(comptime dt: DType, src_bytes: []const u8, dst_bytes: []u8) void {
     @memcpy(dst_bytes[0..src_bytes.len], src_bytes);
     _ = dt;
@@ -73,7 +97,7 @@ pub fn reduceAddSlice(comptime dt: DType, src_bytes: []const u8, dst_bytes: []u8
         .bf16 => {
             const s: [*]const u16 = @ptrCast(@alignCast(src_bytes.ptr));
             const d: [*]u16 = @ptrCast(@alignCast(dst_bytes.ptr));
-            c.ibv_shim_bf16_sum_inplace(s, d, src_bytes.len / 2);
+            if (cpuHasBf16()) c.ibv_shim_bf16_sum_inplace(s, d, src_bytes.len / 2) else bf16SumScalar(s, d, src_bytes.len / 2);
         },
         .f16 => {
             const s: [*]const f16 = @ptrCast(@alignCast(src_bytes.ptr));
@@ -114,7 +138,7 @@ pub fn reduceAddTwoSlice(comptime dt: DType, a_bytes: []const u8, b_bytes: []con
             const a: [*]const u16 = @ptrCast(@alignCast(a_bytes.ptr));
             const b: [*]const u16 = @ptrCast(@alignCast(b_bytes.ptr));
             const d: [*]u16 = @ptrCast(@alignCast(dst_bytes.ptr));
-            c.ibv_shim_bf16_sum2(a, b, d, a_bytes.len / 2);
+            if (cpuHasBf16()) c.ibv_shim_bf16_sum2(a, b, d, a_bytes.len / 2) else bf16Sum2Scalar(a, b, d, a_bytes.len / 2);
         },
         .f16 => {
             const a: [*]const f16 = @ptrCast(@alignCast(a_bytes.ptr));
@@ -2133,6 +2157,37 @@ test "jaccl: bufferSizeFromMessage and bf16 round-trip / sum match MLX bfloat16_
         try t.expectEqual(want, vo1[i]);
         try t.expectEqual(want, vo2[i]);
     }
+}
+
+test "jaccl: the f32 bf16 sums an M1 takes give the armv8.6 sums' bytes" {
+    const t = std.testing;
+    var a: [19]u16 = undefined;
+    var b: [19]u16 = undefined;
+    for (0..17) |i| {
+        a[i] = f32ToBf16(@as(f32, @floatFromInt(i)) * 1.375 - 5.0);
+        b[i] = f32ToBf16(@as(f32, @floatFromInt(i)) * -0.625 + 2.25);
+    }
+    a[16] = 0x7fc1;
+    a[17] = f32ToBf16(std.math.inf(f32));
+    b[17] = f32ToBf16(1.0);
+    a[18] = 0x0001;
+    b[18] = 0x8001;
+    var sum: [19]u16 = b;
+    var sum2: [19]u16 = undefined;
+    bf16SumScalar(&a, &sum, a.len);
+    bf16Sum2Scalar(&a, &b, &sum2, a.len);
+    for (0..a.len) |i| {
+        const want = f32ToBf16(bf16ToF32(a[i]) + bf16ToF32(b[i]));
+        try t.expectEqual(want, sum[i]);
+        try t.expectEqual(want, sum2[i]);
+    }
+    if (!cpuHasBf16()) return;
+    var hw: [19]u16 = b;
+    var hw2: [19]u16 = undefined;
+    c.ibv_shim_bf16_sum_inplace(&a, &hw, a.len);
+    c.ibv_shim_bf16_sum2(&a, &b, &hw2, a.len);
+    try t.expectEqualSlices(u16, &sum, &hw);
+    try t.expectEqualSlices(u16, &sum2, &hw2);
 }
 
 test "jaccl: TcpSideChannel allGather and barrier over loopback" {
